@@ -20,6 +20,8 @@ mavlink_bridge_node:
     # cmd_vel relay (only active while the FC is GUIDED + armed).
     command_rate_hz: 10.0
     cmd_timeout_s: 0.5         # stop the truck if cmd_vel goes quiet this long
+    max_forward_speed: 1.0     # m/s, forward only (0 = off). Reverse isn't limited here:
+                               # the stock ESC needs MOT_THR_MAX 35 just to reverse.
     max_yaw_rate_dps: 90.0     # keep <= ATC_STR_RAT_MAX on the FC (currently 120)
     default_wp_speed: 2.0      # used until WP_SPEED is read from the FC
 

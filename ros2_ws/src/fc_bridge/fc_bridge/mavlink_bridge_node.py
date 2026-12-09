@@ -23,7 +23,9 @@ itself and this node only asks for "how fast" and "how hard to turn".
 
 Safety: this node never arms the FC and never changes its mode. Switching to
 GUIDED and arming stays with the pilot on the RC transmitter. If cmd_vel stops
-arriving for cmd_timeout_s, the node commands a stop.
+arriving for cmd_timeout_s, the node commands a stop. Forward speed is capped
+at max_forward_speed (reverse isn't: the stock ESC needs the FC's full
+MOT_THR_MAX just to reverse).
 
 Python 3.6 compatible on purpose: that is what ROS2 Humble runs on in the
 dustynv L4T R32.7.1 image for the original Jetson Nano.
@@ -49,7 +51,7 @@ from fc_bridge.conversions import (
     ned_attitude_to_enu_quaternion,
     twist_to_rover_attitude_target,
 )
-from fc_bridge.safety import FORWARD, REVERSE, SpeedCaps
+from fc_bridge.safety import FORWARD, REVERSE, SpeedCaps, limit_forward
 from fc_bridge.steering_monitor import SteeringMonitor, normalized_steering
 from fc_bridge.vision import VisionFeed
 from truck_common.guards import SOURCES, topic as guard_topic
@@ -92,6 +94,8 @@ class MavlinkBridgeNode(Node):
         p('cmd_timeout_s', 0.5)
         p('max_yaw_rate_dps', 90.0)
         p('default_wp_speed', 2.0)
+        # Forward-only speed limit in GUIDED (m/s, 0 = off); reverse is not limited.
+        p('max_forward_speed', 0.0)
         # Steering self-check (see steering_monitor.py). Report-only unless auto_apply.
         p('steering_monitor', True)
         p('auto_apply', False)
@@ -124,6 +128,7 @@ class MavlinkBridgeNode(Node):
         self._cmd_timeout = g('cmd_timeout_s')
         self._max_yaw_rate = math.radians(g('max_yaw_rate_dps'))
         self._wp_speed = g('default_wp_speed')
+        self._max_forward = g('max_forward_speed')
         self._stream_rates = {
             MAV.MAVLINK_MSG_ID_ATTITUDE: g('imu_rate_hz'),
             MAV.MAVLINK_MSG_ID_RAW_IMU: g('imu_rate_hz'),
@@ -478,8 +483,9 @@ class MavlinkBridgeNode(Node):
             self._now() - self._last_cmd_time <= self._cmd_timeout
         lin = self._last_cmd.linear.x if fresh else 0.0
         ang = self._last_cmd.angular.z if fresh else 0.0
-        # Collision guards: most restrictive fresh cap per direction.
         want = lin
+        lin, ang, _ = limit_forward(lin, ang, self._max_forward)
+        # Collision guards: most restrictive fresh cap per direction.
         lin, ang, by = self._caps.apply(lin, ang, self._now())
         if by and self._now() - self._limit_note > 5.0:
             self.get_logger().warn('{}: {} speed {:.2f} -> {:.2f} m/s'.format(

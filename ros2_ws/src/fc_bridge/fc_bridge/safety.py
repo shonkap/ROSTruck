@@ -34,3 +34,16 @@ class SpeedCaps(object):
             return lin, ang, None
         scale = c / abs(lin)
         return lin * scale, ang * scale, source
+
+
+def limit_forward(lin, ang, max_forward):
+    """Fixed forward-only speed limit (config, not a guard). Reverse is untouched:
+    the stock ESC needs ~35% throttle (MOT_THR_MAX) just to reverse, so the FC
+    cap can't be lowered for forward alone. max_forward <= 0 disables it.
+    Turn rate scales with speed so the truck keeps the same path.
+    Returns (lin, ang, limited)."""
+    if max_forward <= 0 or lin <= max_forward:
+        return lin, ang, False
+    scale = max_forward / lin
+    return max_forward, ang * scale, True
+
