@@ -23,10 +23,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKUPS = os.path.join(REPO, 'backups')
 
 PROFILES = {
-    # Deliberate arming + mode on channel 5 (a knob: the FlySky FS-GT5 sends only
-    # 6 channels and has no 3-position switch): fully down (<1360) MANUAL,
-    # centre (1361-1620) HOLD, fully up (>1620) GUIDED (Jetson drives).
-    'safety': [('ARMING_REQUIRE', 1), ('MODE_CH', 5),
+    # Deliberate arming + mode on channel 4, the FlySky FS-GT5's 3-way switch (it
+    # sends only 6 channels): 1000 MANUAL, 1500 HOLD, 2000 GUIDED (Jetson drives).
+    'safety': [('ARMING_REQUIRE', 1), ('MODE_CH', 4),
                ('MODE1', 0), ('MODE2', 0), ('MODE3', 4), ('MODE4', 4), ('MODE5', 15), ('MODE6', 15)],
     # Indoor: EKF navigates on the SLAM pose from fc_bridge (vision_pose: true). Reboot after.
     'indoor': [('GPS1_TYPE', 0), ('VISO_TYPE', 1), ('VISO_DELAY_MS', 50),
