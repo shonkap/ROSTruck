@@ -25,14 +25,16 @@ BACKUPS = os.path.join(REPO, 'backups')
 PROFILES = {
     # Deliberate arming + mode on channel 4, the FlySky FS-GT5's 3-way switch (it
     # sends only 6 channels): 1000 MANUAL, 1500 HOLD, 2000 GUIDED (Jetson drives).
-    'safety': [('ARMING_REQUIRE', 1), ('MODE_CH', 4),
+    # RCMAP_YAW moves off ch4 (to ch7, a constant 1500 on the GT5): arming refuses
+    # while the yaw channel isn't centred ("Yaw (RC4) is not neutral"). Reboot after.
+    'safety': [('ARMING_REQUIRE', 1), ('MODE_CH', 4), ('RCMAP_YAW', 7),
                ('MODE1', 0), ('MODE2', 0), ('MODE3', 4), ('MODE4', 4), ('MODE5', 15), ('MODE6', 15)],
     # Indoor: EKF navigates on the SLAM pose from fc_bridge (vision_pose: true). Reboot after.
     'indoor': [('GPS1_TYPE', 0), ('VISO_TYPE', 1), ('VISO_DELAY_MS', 50),
                ('EK3_SRC1_POSXY', 6), ('EK3_SRC1_VELXY', 6), ('EK3_SRC1_POSZ', 1),
                ('EK3_SRC1_VELZ', 0), ('EK3_SRC1_YAW', 6), ('COMPASS_USE', 0)],
 }
-REBOOT_NEEDED = {'GPS1_TYPE', 'VISO_TYPE', 'EK3_SRC1_POSXY', 'EK3_SRC1_VELXY', 'EK3_SRC1_POSZ',
+REBOOT_NEEDED = {'RCMAP_YAW', 'GPS1_TYPE', 'VISO_TYPE', 'EK3_SRC1_POSXY', 'EK3_SRC1_VELXY', 'EK3_SRC1_POSZ',
                  'EK3_SRC1_VELZ', 'EK3_SRC1_YAW', 'COMPASS_USE'}
 
 
