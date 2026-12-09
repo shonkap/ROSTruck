@@ -27,7 +27,8 @@ PROFILES = {
     # sends only 6 channels): 1000 MANUAL, 1500 HOLD, 2000 GUIDED (Jetson drives).
     # RCMAP_YAW moves off ch4 (to ch7, a constant 1500 on the GT5): arming refuses
     # while the yaw channel isn't centred ("Yaw (RC4) is not neutral"). Reboot after.
-    'safety': [('ARMING_REQUIRE', 1), ('MODE_CH', 4), ('RCMAP_YAW', 7),
+    # RC3_OPTION 31: the GT5's ch3 push button (2000 while held) = motor emergency stop.
+    'safety': [('ARMING_REQUIRE', 1), ('MODE_CH', 4), ('RCMAP_YAW', 7), ('RC3_OPTION', 31),
                ('MODE1', 0), ('MODE2', 0), ('MODE3', 4), ('MODE4', 4), ('MODE5', 15), ('MODE6', 15)],
     # Indoor: EKF navigates on the SLAM pose from fc_bridge (vision_pose: true). Reboot after.
     'indoor': [('GPS1_TYPE', 0), ('VISO_TYPE', 1), ('VISO_DELAY_MS', 50),
