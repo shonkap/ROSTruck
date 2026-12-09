@@ -35,6 +35,10 @@ import os
 import time
 
 from rclpy.node import Node
+try:
+    from rclpy.executors import ExternalShutdownException
+except ImportError:                     # older rclpy
+    ExternalShutdownException = None
 from rclpy.qos import qos_profile_sensor_data
 
 from geometry_msgs.msg import Twist
@@ -51,6 +55,7 @@ from fc_bridge.conversions import (
     ned_attitude_to_enu_quaternion,
     twist_to_rover_attitude_target,
 )
+from fc_bridge.clean_exit import take_marker, write_marker
 from fc_bridge.safety import FORWARD, REVERSE, SpeedCaps, limit_forward
 from fc_bridge.steering_monitor import SteeringMonitor, normalized_steering
 from fc_bridge.vision import VisionFeed
@@ -96,6 +101,10 @@ class MavlinkBridgeNode(Node):
         p('default_wp_speed', 2.0)
         # Forward-only speed limit in GUIDED (m/s, 0 = off); reverse is not limited.
         p('max_forward_speed', 0.0)
+        # Erase the FC's logs at start-up, but only if the last run stopped
+        # cleanly (no power loss / crash) and the FC is disarmed.
+        p('erase_fc_logs_on_start', True)
+        p('clean_exit_marker', '~/.ros/fc_bridge_clean_exit')
         # Steering self-check (see steering_monitor.py). Report-only unless auto_apply.
         p('steering_monitor', True)
         p('auto_apply', False)
@@ -129,6 +138,10 @@ class MavlinkBridgeNode(Node):
         self._max_yaw_rate = math.radians(g('max_yaw_rate_dps'))
         self._wp_speed = g('default_wp_speed')
         self._max_forward = g('max_forward_speed')
+        self._clean_marker = g('clean_exit_marker')
+        self._log_erase = None          # None = nothing to do, True = erase, False = keep
+        if g('erase_fc_logs_on_start'):
+            self._log_erase = take_marker(self._clean_marker)
         self._stream_rates = {
             MAV.MAVLINK_MSG_ID_ATTITUDE: g('imu_rate_hz'),
             MAV.MAVLINK_MSG_ID_RAW_IMU: g('imu_rate_hz'),
@@ -292,6 +305,27 @@ class MavlinkBridgeNode(Node):
         for name in self.WATCHED_PARAMS:
             self._mav.mav.param_request_read_send(
                 self._fc_sysid, self._fc_compid, name.encode('ascii'), -1)
+        self._maybe_erase_logs()
+
+    def _maybe_erase_logs(self):
+        """Once per start: erase the FC's logs after a clean previous stop."""
+        if self._log_erase is None:
+            return
+        erase, self._log_erase = self._log_erase, None
+        if not erase:
+            self.get_logger().warn('Last run did not stop cleanly (power loss or crash?): '
+                                   'keeping the FC logs.')
+        elif self._fc_armed:
+            self.get_logger().warn('FC is armed: not erasing its logs.')
+        else:
+            self._mav.mav.log_erase_send(self._fc_sysid, self._fc_compid)
+            self.get_logger().info('Last run stopped cleanly: erasing the FC logs.')
+
+    def mark_clean_exit(self):
+        try:
+            write_marker(self._clean_marker)
+        except OSError as exc:
+            self.get_logger().error('cannot write {}: {}'.format(self._clean_marker, exc))
 
     def _poll(self):
         if self._mav is None:
@@ -642,7 +676,20 @@ class MavlinkBridgeNode(Node):
 
 
 def main(args=None):
-    return run_node(MavlinkBridgeNode, args)
+    nodes = []
+
+    def make():
+        nodes.append(MavlinkBridgeNode())
+        return nodes[0]
+    try:
+        rc = run_node(make, args)
+    except Exception as exc:
+        if ExternalShutdownException is None or not isinstance(exc, ExternalShutdownException):
+            raise                       # a crash: no clean-exit marker
+        rc = 0
+    if nodes:                           # stopped on purpose (Ctrl-C / SIGINT / SIGTERM)
+        nodes[0].mark_clean_exit()
+    return rc
 
 
 if __name__ == '__main__':

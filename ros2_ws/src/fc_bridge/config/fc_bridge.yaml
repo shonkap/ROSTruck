@@ -25,6 +25,11 @@ mavlink_bridge_node:
     max_yaw_rate_dps: 90.0     # keep <= ATC_STR_RAT_MAX on the FC (currently 120)
     default_wp_speed: 2.0      # used until WP_SPEED is read from the FC
 
+    # FC logs: erased at start-up only if the previous run stopped cleanly
+    # (power loss / crash -> logs kept) and the FC is disarmed.
+    erase_fc_logs_on_start: true
+    clean_exit_marker: ~/.ros/fc_bridge_clean_exit
+
     # Steering self-check: compares requested vs. measured turn rate and the
     # steering servo outputs while GUIDED; learns per-direction minimum turn
     # radius (cmd_vel is clamped to it) and recommends ATC_STR_RAT_FF /
