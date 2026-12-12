@@ -59,6 +59,7 @@ from fc_bridge.clean_exit import take_marker, write_marker
 from fc_bridge.safety import FORWARD, REVERSE, SpeedCaps, limit_forward
 from fc_bridge.steering_monitor import SteeringMonitor, normalized_steering
 from fc_bridge.vision import VisionFeed
+from truck_common.battery import lipo_fraction
 from truck_common.guards import SOURCES, topic as guard_topic
 from truck_common.ros import Tf, jmsg, rpy_from_quat, run_node
 
@@ -101,6 +102,7 @@ class MavlinkBridgeNode(Node):
         p('default_wp_speed', 2.0)
         # Forward-only speed limit in GUIDED (m/s, 0 = off); reverse is not limited.
         p('max_forward_speed', 0.0)
+        p('battery_cells', 3)           # LiPo cells, for the percentage
         # Erase the FC's logs at start-up, but only if the last run stopped
         # cleanly (no power loss / crash) and the FC is disarmed.
         p('erase_fc_logs_on_start', True)
@@ -138,6 +140,7 @@ class MavlinkBridgeNode(Node):
         self._max_yaw_rate = math.radians(g('max_yaw_rate_dps'))
         self._wp_speed = g('default_wp_speed')
         self._max_forward = g('max_forward_speed')
+        self._cells = g('battery_cells')
         self._clean_marker = g('clean_exit_marker')
         self._log_erase = None          # None = nothing to do, True = erase, False = keep
         if g('erase_fc_logs_on_start'):
@@ -474,7 +477,8 @@ class MavlinkBridgeNode(Node):
         battery.voltage = msg.voltage_battery * 1e-3 if msg.voltage_battery != 65535 else nan
         # MAVLink: cA, + = discharging. ROS: A, - = discharging.
         battery.current = -msg.current_battery * 1e-2 if msg.current_battery != -1 else nan
-        battery.percentage = msg.battery_remaining / 100.0 if msg.battery_remaining != -1 else nan
+        # from the voltage: the FC's own value counts mAh from a bad current sensor
+        battery.percentage = lipo_fraction(battery.voltage, self._cells)
         battery.charge = battery.capacity = battery.design_capacity = nan
         battery.temperature = nan
         self._battery_pub.publish(battery)

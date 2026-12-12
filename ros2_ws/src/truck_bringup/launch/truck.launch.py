@@ -59,6 +59,12 @@ def _setup(context, *args, **kwargs):
              parameters=[{'serial_port': LaunchConfiguration('lidar_port'), 'serial_baudrate': 115200,
                           'frame_id': 'laser', 'angle_compensate': True, 'inverted': False,
                           'scan_mode': 'Sensitivity'}]),
+        # Lidar-only map for the web page when no real SLAM runs here.
+        Node(package='truck_bringup', executable='lidar_mapper', name='lidar_mapper', output='screen',
+             condition=IfCondition(PythonExpression([
+                 "'", LaunchConfiguration('lidar'), "' == 'true' and '", LaunchConfiguration('lidar_map'),
+                 "' == 'true' and '", LaunchConfiguration('slam'), "' != 'true'"])),
+             parameters=[{'file': os.path.join(map_dir, 'lidar_map.npz')}], respawn=True, respawn_delay=3.0),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('truck_tasks'), 'launch', 'tasks.launch.py')),
@@ -91,6 +97,8 @@ def generate_launch_description():
         DeclareLaunchArgument('slam', default_value='false'),
         DeclareLaunchArgument('lidar', default_value='false',
                               description='RPLidar A1 on lidar_port (+ fused into SLAM)'),
+        DeclareLaunchArgument('lidar_map', default_value='false',
+                              description='simple lidar-only live map (no loop closure); off with slam:=true'),
         DeclareLaunchArgument('lidar_port', default_value='/dev/rplidar'),
         DeclareLaunchArgument('odom', default_value='auto',
                               description="SLAM odometry: 'auto' (lidar if present), 'stereo' or 'lidar'"),

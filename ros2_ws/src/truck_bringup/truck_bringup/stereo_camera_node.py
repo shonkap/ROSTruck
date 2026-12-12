@@ -10,7 +10,8 @@ are not hardware-synchronised: each runs on its own clock with a random,
 fixed phase offset (0 .. one frame period). So each camera is read in its own
 thread into a short buffer, and the CLOSEST-in-time frames are paired; a pair
 is published only if they were captured within max_skew_ms (default: half a
-frame period, the best free-running cameras can guarantee). At 0.3 m/s,
+capture period, the best free-running cameras can guarantee). Capturing faster
+than publishing (capture_fps 60, fps 15) cuts that from 33 to 8 ms. At 0.3 m/s,
 10 ms of skew = 3 mm of motion between the two views - fine for mapping at
 walking pace; for faster driving use a hardware-synchronised stereo camera.
 
@@ -40,9 +41,16 @@ from truck_common.ros import CAMERA, run_node, u8
 def csi_pipeline(sensor_id, width, height, fps, flip=0):
     return ('nvarguscamerasrc sensor-id={sid} ! '
             'video/x-raw(memory:NVMM),width={w},height={h},framerate={fps}/1,format=NV12 ! '
-            'nvvidconv flip-method={flip} ! video/x-raw,format=BGRx ! '
-            'videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false'
+            'nvvidconv flip-method={flip} ! video/x-raw,format=NV12 ! appsink drop=true max-buffers=1 sync=false'
             ).format(sid=sensor_id, w=width, h=height, fps=fps, flip=flip)
+
+
+def to_bgr(frame):
+    """Captured frame -> BGR. CSI frames arrive as NV12 (one plane, 1.5x the
+    height) and are only converted when published: at 60 fps most are not."""
+    if frame.ndim == 2 or frame.shape[2] == 1:
+        return cv2.cvtColor(frame, cv2.COLOR_YUV2BGR_NV12)
+    return frame
 
 
 def open_capture(source, width, height, fps, flip=0):
@@ -132,7 +140,8 @@ class StereoCameraNode(Node):
         p('right_source', '1')
         p('width', 640)                   # per camera
         p('height', 480)
-        p('fps', 15)
+        p('fps', 15)                      # published pairs per second
+        p('capture_fps', 0)               # camera rate, 0 = same as fps
         p('flip', 0)                      # CSI flip-method (2 = rotate 180)
         p('swap', False)                  # swap left/right if wired backwards
         p('max_skew_ms', 0.0)             # 0 = auto: half a frame period
@@ -144,7 +153,8 @@ class StereoCameraNode(Node):
 
         self._mode = g('mode')
         self._w, self._h, self._fps = g('width'), g('height'), g('fps')
-        self._max_skew = (g('max_skew_ms') or 500.0 / max(1, g('fps'))) / 1000.0
+        self._cap_fps = max(g('capture_fps'), self._fps)
+        self._max_skew = (g('max_skew_ms') or 500.0 / max(1, self._cap_fps)) / 1000.0
         self._calib_path = {'left': os.path.expanduser(g('left_calibration')),
                             'right': os.path.expanduser(g('right_calibration'))}
 
@@ -181,14 +191,14 @@ class StereoCameraNode(Node):
 
         flip = g('flip')
         if self._mode == 'side_by_side':
-            cap = open_capture(g('left_source'), self._w * 2, self._h, self._fps, flip)
+            cap = open_capture(g('left_source'), self._w * 2, self._h, self._cap_fps, flip)
             self._check_open(cap, g('left_source'))
             self._grabbers = [Grabber('stereo', cap)]
         else:
             sources = [g('left_source'), g('right_source')]
             if g('swap'):
                 sources.reverse()
-            caps = [open_capture(s, self._w, self._h, self._fps, flip) for s in sources]
+            caps = [open_capture(s, self._w, self._h, self._cap_fps, flip) for s in sources]
             for cap, s in zip(caps, sources):
                 self._check_open(cap, s)
             self._grabbers = [Grabber('left', caps[0]), Grabber('right', caps[1])]
@@ -198,7 +208,9 @@ class StereoCameraNode(Node):
         self._last_seq = [-1] * len(self._grabbers)
         self._last_miss = None
         self._stats = {'pairs': 0, 'skew_drop': 0, 'max_skew': 0.0}
-        self.create_timer(1.0 / (2.0 * self._fps), self._tick)
+        # Same rate: poll twice per frame to catch each one. Faster capture:
+        # every tick finds new frames, so the timer sets the published rate.
+        self.create_timer(1.0 / (self._fps if self._cap_fps > self._fps else 2.0 * self._fps), self._tick)
         self.create_timer(10.0, self._report)
 
     def _check_open(self, cap, source):
@@ -231,7 +243,7 @@ class StereoCameraNode(Node):
                 return
             i, j, skew = found
             self._stats['max_skew'] = max(self._stats['max_skew'], skew)
-            left, right = lb[i][0], rb[j][0]
+            left, right = to_bgr(lb[i][0]), to_bgr(rb[j][0])
             t = (lb[i][1] + rb[j][1]) / 2.0
             seqs = [lb[i][2], rb[j][2]]
         else:
@@ -239,7 +251,7 @@ class StereoCameraNode(Node):
             if frames[0][0] is None or frames[0][2] == self._last_seq[0]:
                 return
             seqs = [frames[0][2]]
-            sbs = frames[0][0]
+            sbs = to_bgr(frames[0][0])
             half = sbs.shape[1] // 2
             left, right = sbs[:, :half], sbs[:, half:]
             t = frames[0][1]

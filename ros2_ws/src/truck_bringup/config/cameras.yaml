@@ -6,9 +6,10 @@ stereo_camera_node:
     right_source: "csi:1"   # USB webcams usually create 2 nodes each -> "0" and "2"
     width: 640
     height: 480
-    fps: 15
+    fps: 15                 # published pairs per second
+    capture_fps: 60         # the two cameras aren't synced: capture fast, pair the closest frames
     flip: 0                 # CSI only: 2 = upside-down mounting
     swap: false
-    max_skew_ms: 15.0
+    max_skew_ms: 10.0       # at 60 fps the closest frames are <= 8.3 ms apart
     publish_compressed: false
     jpeg_quality: 90

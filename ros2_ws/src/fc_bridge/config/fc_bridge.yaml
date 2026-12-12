@@ -11,6 +11,7 @@ mavlink_bridge_node:
     imu_rate_hz: 20.0
     gps_rate_hz: 5.0
     battery_rate_hz: 2.0
+    battery_cells: 3           # LiPo cells, for the percentage on fc/battery
     link_timeout_s: 3.0
     reconnect_period_s: 2.0
 

@@ -7,18 +7,25 @@
   * battery below critical_voltage for hold_s               -> stop everything
   * FC link lost for link_timeout_s while a task runs       -> stop everything
     (nothing can drive anyway; leaves a clean state for when the link is back)
+  * battery below shutdown_voltage for hold_s               -> stop everything,
+    then shutdown_delay_s later ask the Jetson to power off. The container
+    can't do that itself: it writes a request file that a small host service
+    acts on (scripts/install-battery-shutdown.sh). The FC has its own failsafe
+    (BATT_LOW_VOLT -> HOLD), so the truck stops even without the Jetson.
 
 Voltage thresholds default to 0 = off (set them for your pack, e.g. 2S LiPo:
 low 7.0 V, critical 6.6 V). A voltage of 0 / NaN means "no battery measured"
 and never triggers. Status on watchdog/status.
 """
 import math
+import os
 import time
 
 from rclpy.node import Node
 from sensor_msgs.msg import BatteryState
 from std_msgs.msg import String
 
+from truck_common.battery import LowBattery
 from truck_common.ros import LATCHED, jmsg, jparse, run_node
 from truck_tasks.places_node import normalize
 
@@ -62,17 +69,37 @@ class WatchdogLogic(object):
         return actions
 
 
+BOOT_ID = '/proc/sys/kernel/random/boot_id'
+
+
+def request_poweroff(path, boot_id_file=BOOT_ID):
+    """Ask the host to power off. The request carries this boot's id, so a file
+    left over from an earlier boot can never switch the Jetson off again."""
+    path = os.path.expanduser(path)
+    with open(boot_id_file) as f:
+        boot_id = f.read().strip()
+    with open(path + '.tmp', 'w') as f:
+        f.write(boot_id + '\n')
+    os.rename(path + '.tmp', path)
+
+
 class WatchdogNode(Node):
     def __init__(self):
         super().__init__('watchdog')
         p = self.declare_parameter
         p('low_voltage', 0.0)
         p('critical_voltage', 0.0)
+        p('shutdown_voltage', 0.0)
+        p('shutdown_delay_s', 15.0)
+        p('poweroff_request', '~/.ros/poweroff_request')
         p('hold_s', 10.0)
         p('link_timeout_s', 3.0)
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.logic = WatchdogLogic(g('low_voltage'), g('critical_voltage'), g('hold_s'), g('link_timeout_s'))
+        self.low_battery = LowBattery(g('shutdown_voltage'), g('hold_s'), g('shutdown_delay_s'))
+        self._poweroff_request = g('poweroff_request')
         self._voltage = None
+        self._voltage_time = -1e9
         self._fc_status = ''
         self._fc_time = -1e9
         self._tasks = {}
@@ -84,11 +111,12 @@ class WatchdogNode(Node):
         self.create_subscription(String, 'tasks/status', lambda m: setattr(self, '_tasks', jparse(m) or {}), LATCHED)
         self.create_subscription(String, 'places', self._on_places, LATCHED)
         self.create_timer(1.0, self._tick)
-        self.get_logger().info('watchdog: low {} V, critical {} V (0 = off), link timeout {} s'.format(
-            g('low_voltage'), g('critical_voltage'), g('link_timeout_s')))
+        self.get_logger().info('watchdog: low {} V, critical {} V, shutdown {} V (0 = off), link timeout {} s'.format(
+            g('low_voltage'), g('critical_voltage'), g('shutdown_voltage'), g('link_timeout_s')))
 
     def _on_batt(self, msg):
         self._voltage = msg.voltage
+        self._voltage_time = time.monotonic()
 
     def _on_fc(self, msg):
         self._fc_status = msg.data
@@ -111,9 +139,27 @@ class WatchdogNode(Node):
                 task = {'type': 'goto', 'waypoints': [home], 'priority': 9, 'source': 'watchdog',
                         'note': reason}
             self._submit.publish(jmsg(task))
+        self._check_low_battery()
         self._status.publish(jmsg({
             'voltage': self._voltage, 'link_ok': link_ok, 'stopped_for': self.logic.stopped_for,
-            'returned_home': self.logic.returned_home}))
+            'returned_home': self.logic.returned_home,
+            'powering_off': self.low_battery.stopped_at is not None}))
+
+    def _check_low_battery(self):
+        now = time.monotonic()                   # the wall clock jumps when NTP syncs
+        fresh = now - self._voltage_time < 3.0
+        action = self.low_battery.update(now, self._voltage if fresh else None)
+        if action == 'stop':
+            self.get_logger().error('BATTERY LOW ({:.2f} V): stopping, then powering the Jetson off in {:.0f} s'.format(
+                self._voltage, self.low_battery.delay))
+            self._submit.publish(jmsg({'type': 'stop', 'priority': 10, 'source': 'watchdog',
+                                       'note': 'battery low: {:.2f} V'.format(self._voltage)}))
+        elif action == 'shutdown':
+            try:
+                request_poweroff(self._poweroff_request)
+                self.get_logger().error('battery low: power-off requested')
+            except (IOError, OSError) as exc:
+                self.get_logger().error('cannot request power-off: {}'.format(exc))
 
 
 def main(args=None):

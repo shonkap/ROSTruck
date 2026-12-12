@@ -29,6 +29,8 @@ PROFILES = {
     # while the yaw channel isn't centred ("Yaw (RC4) is not neutral"). Reboot after.
     # RC3_OPTION 31: the GT5's ch3 push button (2000 while held) = motor emergency stop.
     'safety': [('ARMING_REQUIRE', 1), ('MODE_CH', 4), ('RCMAP_YAW', 7), ('RC3_OPTION', 31),
+               # 3S LiPo at ~20 % (3.73 V/cell) for 10 s -> HOLD, with or without the Jetson
+               ('BATT_LOW_VOLT', 11.2), ('BATT_LOW_TIMER', 10), ('BATT_FS_LOW_ACT', 2),
                ('MODE1', 0), ('MODE2', 0), ('MODE3', 4), ('MODE4', 4), ('MODE5', 15), ('MODE6', 15)],
     # Indoor: EKF navigates on the SLAM pose from fc_bridge (vision_pose: true). Reboot after.
     'indoor': [('GPS1_TYPE', 0), ('VISO_TYPE', 1), ('VISO_DELAY_MS', 50),

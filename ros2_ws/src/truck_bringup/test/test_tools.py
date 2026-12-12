@@ -79,3 +79,21 @@ def test_best_pair_matches_closest_frames_across_phase_offset():
     assert best_pair(left, right, 3, 4, 0.034) is None
     # 15 ms limit: these cameras would never pair
     assert best_pair(left, right, -1, -1, 0.015) is None
+
+
+def test_fast_capture_always_finds_a_close_pair():
+    from truck_bringup.stereo_camera_node import best_pair
+    for phase in np.linspace(0.0, 1 / 60.0, 20):                # any offset between the cameras
+        left = [(k / 60.0, k + 1) for k in range(4)]
+        right = [(phase + (k - 1) / 60.0, k + 1) for k in range(4)]
+        found = best_pair(left, right, -1, -1, 0.010)
+        assert found is not None and found[2] <= 0.010
+
+
+def test_to_bgr_converts_nv12_and_passes_bgr_through():
+    from truck_bringup.stereo_camera_node import to_bgr
+    nv12 = np.full((720, 640), 128, np.uint8)
+    out = to_bgr(nv12)
+    assert out.shape == (480, 640, 3) and abs(int(out.mean()) - 130) < 4
+    bgr = np.zeros((480, 640, 3), np.uint8)
+    assert to_bgr(bgr) is bgr
