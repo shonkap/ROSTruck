@@ -70,6 +70,9 @@ class WebState(object):
         self.record = {}
         self.mission = {}
         self.landmarks = []
+        self.detections = []        # what the detector sees in the picture right now
+        self.detections_time = 0.0
+        self.detector_labels = []   # everything it could recognise
         self.requests = []          # recent natural-language requests, for the LLM container
 
 
@@ -104,6 +107,8 @@ class WebNode(Node):
         self.create_subscription(String, 'tasks/mission_status', self._on_mission, LATCHED)
         self.create_subscription(String, 'tasks/requests', self._on_request, 10)
         self.create_subscription(String, 'object_landmarks', self._on_landmarks, 10)
+        self.create_subscription(String, 'detections', self._on_detections, 10)
+        self.create_subscription(String, 'detector/labels', self._on_detector_labels, LATCHED)
         self.create_subscription(OccupancyGrid, 'map', self._on_map, LATCHED)
         self.create_subscription(Path, 'nav/path', self._on_path, 10)
         self.create_subscription(String, 'tasks/status', self._on_tasks, LATCHED)
@@ -244,6 +249,18 @@ class WebNode(Node):
             with self.state.lock:
                 self.state.landmarks = d
 
+    def _on_detections(self, msg):
+        d = jparse(msg)
+        if isinstance(d, list):
+            with self.state.lock:
+                self.state.detections, self.state.detections_time = d, time.time()
+
+    def _on_detector_labels(self, msg):
+        d = jparse(msg)
+        if isinstance(d, list):
+            with self.state.lock:
+                self.state.detector_labels = d
+
     def _on_request(self, msg):
         d = jparse(msg)
         if isinstance(d, dict):
@@ -272,7 +289,9 @@ class WebNode(Node):
                     'ahead': self.obstacles.front(), 'behind': self.obstacles.rear(),
                     'guards': self.obstacles.seen(),
                     'places': s.places, 'record': s.record, 'mission': s.mission,
-                    'landmarks': s.landmarks, 'requests': s.requests,
+                    'landmarks': s.landmarks, 'detector_labels': s.detector_labels,
+                    'detections': s.detections if time.time() - s.detections_time < 1.5 else [],
+                    'requests': s.requests,
                     'camera_age': (time.time() - s.camera_time) if s.camera_time else None}
 
     def submit(self, task):

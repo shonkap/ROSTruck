@@ -64,6 +64,7 @@ def compact(state):
         return {'x': round(p['x'], 1), 'y': round(p['y'], 1)}
     pose, m = state.get('pose'), state.get('mission') or {}
     return {
+        'in_view': sorted({d['label'] for d in state.get('detections') or []}),
         'truck_at': None if not pose else {'x': round(pose[0], 1), 'y': round(pose[1], 1)},
         'battery': (state.get('battery') or {}).get('voltage'),
         'places': [dict(xy(p), name=p['name']) for p in state.get('places') or []],
@@ -162,8 +163,9 @@ class Agent(object):
         self._was_connected = None
 
     def _ask(self, state, text):
-        if self.labels:
-            text += '\nLabels the detector knows: ' + ', '.join(self.labels)
+        labels = self.labels or state.get('detector_labels')
+        if labels:
+            text += '\nLabels the detector knows: ' + ', '.join(labels)
         plan = self.llm.chat('Truck state: {}\n{}'.format(json.dumps(compact(state)), text), self.links.camera())
         if not isinstance(plan, dict):
             raise ValueError('the model did not answer with a plan')

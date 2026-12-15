@@ -4,7 +4,8 @@ import math
 import numpy as np
 import pytest
 
-from truck_bringup.detection import ColorBlobDetector, LandmarkMap, quat_rotate, rule_matches
+from truck_bringup.detection import (COCO_LABELS, ColorBlobDetector, LandmarkMap, YoloxDetector,
+                                     quat_rotate, rule_matches)
 from truck_bringup.stereo_pair import bbox_point, ground_point
 
 
@@ -74,3 +75,24 @@ def test_inconsistent_sightings_are_not_confirmed():
     assert [x['label'] for x in c] == ['bin'] and c[0]['x'] < 1.1
     assert [x['sightings'] for x in lm.candidates()] == [10, 8]      # still visible for tuning
     assert c[0]['spread_m'] < 0.05
+
+
+def test_yolox_output_becomes_boxes_in_picture_pixels():
+    det = object.__new__(YoloxDetector)
+    det.names, det.conf, det.nms = COCO_LABELS, 0.4, 0.45
+    det._cells, det._strides = det._output_grid()
+    rows = np.zeros((3549, 85), np.float32)             # 52^2 + 26^2 + 13^2 cells
+    first32 = 52 * 52 + 26 * 26
+    cup, dog = COCO_LABELS.index('cup'), COCO_LABELS.index('dog')
+    for col in (5, 6):                                  # neighbouring cells, same cup: one box
+        i = first32 + 4 * 13 + col
+        rows[i, :5] = [5.5 - col, 0.5, np.log(2.0), np.log(3.0), 1.0]
+        rows[i, 5 + cup] = 0.9 - 0.1 * (col - 5)
+    rows[10, 4:6] = [0.3, 0.9]                          # too unsure
+    rows[first32, :5] = [0.0, 0.0, np.log(4.0), np.log(4.0), 1.0]   # sticks out of the picture
+    rows[first32, 5 + dog] = 0.8
+    dets = det.parse(rows, 0.65, (480, 640))            # 640x480 scaled by 0.65 -> 416x312
+    assert [d.label for d in dets] == ['cup', 'dog'] and len(COCO_LABELS) == 80
+    # centre (5.5, 4.5) * 32 = (176, 144), size 64 x 96 in model pixels
+    assert dets[0].bbox == pytest.approx((144 / 0.65, 96 / 0.65, 208 / 0.65, 192 / 0.65), abs=1.0)
+    assert dets[1].bbox[:2] == (0, 0)

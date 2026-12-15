@@ -77,6 +77,7 @@ It needs GUIDED, so on the real truck this waits for the indoor setup (see below
 | Undo a flight controller change | `.venv/bin/python scripts/fc_set_params.py --restore backups/<file>.parm` |
 | Calibrate the cameras | `python3 scripts/stereo_calibrate.py run` |
 | Check the calibration | `python3 scripts/stereo_calibrate.py check` |
+| Recognise objects (boxes on the web page) | add `detector:=true` to `docker/truck.env`, then `./scripts/truck.sh restart` |
 | Run the tests (inside the sim shell) | `./scripts/run_tests.sh` |
 
 `fc_set_params.py` saves a full backup in `backups/` before every change.

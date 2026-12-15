@@ -1,6 +1,7 @@
 """Object detection plugin: camera -> detections -> map landmarks (+ optional tasks).
 
     ros2 run truck_bringup detector_node                          # demo colour detector
+    truck.launch.py detector:=true                                # pretrained YOLOX, 80 everyday things
     ros2 run truck_bringup detector_node --ros-args -p backend:=onnx \\
         -p model:=/models/yolov8n.onnx -p classes:="[person, chair, couch, ...]"
 
@@ -28,16 +29,18 @@ from rclpy.node import Node
 from rclpy.time import Time
 from std_msgs.msg import String
 
-from truck_bringup.detection import (ColorBlobDetector, LandmarkMap, OnnxDetector,
+from truck_bringup.detection import (ColorBlobDetector, LandmarkMap, OnnxDetector, YoloxDetector,
                                      quat_rotate, rule_matches)
 from truck_bringup.stereo_pair import Disparity, StereoPair, bbox_point, ground_point, intrinsics
 from truck_common.images import image_to_bgr
-from truck_common.ros import Tf, jmsg, run_node
+from truck_common.ros import LATCHED, Tf, jmsg, run_node
 
 
 def make_detector(node):
     g = lambda n: node.get_parameter(n).value  # noqa: E731
     backend = g('backend')
+    if backend == 'yolox':
+        return YoloxDetector(g('model'), conf=g('min_confidence'))
     if backend == 'onnx':
         return OnnxDetector(g('model'), g('classes'), conf=g('min_confidence'))
     if backend == 'color':
@@ -49,7 +52,7 @@ class DetectorNode(Node):
     def __init__(self):
         super().__init__('detector')
         p = self.declare_parameter
-        p('backend', 'color')                    # color | onnx
+        p('backend', 'color')                    # color | yolox | onnx
         p('model', '')                           # onnx model path
         p('classes', ['object'])                 # onnx class names
         p('min_confidence', 0.4)
@@ -76,16 +79,27 @@ class DetectorNode(Node):
         # not 'landmarks': RTAB-Map already publishes a PoseArray there
         self._lm_pub = self.create_publisher(String, 'object_landmarks', 10)
         self._cand_pub = self.create_publisher(String, 'object_landmarks/candidates', 10)
+        self._labels_pub = self.create_publisher(String, 'detector/labels', LATCHED)
+        self._labels_pub.publish(jmsg(list(getattr(self._detector, 'names', None) or [g('color_label')])))
+        self._times = []                         # seconds per image, for the log
+        self._warned_uncalibrated = False
         self._task_pub = self.create_publisher(String, 'tasks/submit', 10)
         StereoPair(self, g('left_topic'), g('right_topic'), self._detect_objects, g('rate_hz'))
         self.create_timer(1.0, self._publish_landmarks)
-        self.get_logger().info('detector: backend {}, {} rule(s)'.format(g('backend'), len(self._rules)))
+        self.create_timer(30.0, self._log_speed)
+        self.get_logger().info('detector: backend {} on the {}, {} rule(s)'.format(
+            g('backend'), getattr(self._detector, 'runs_on', 'CPU'), len(self._rules)))
 
     def _detect_objects(self, lmsg, rmsg, linfo, rinfo):
         left = image_to_bgr(lmsg)
+        t0 = time.time()
         dets = self._detector.detect(left)
+        self._times.append(time.time() - t0)
         if not dets:
             self._det_pub.publish(String(data='[]'))
+            return
+        if not any(linfo.k):
+            self._publish_without_position(dets, left.shape)
             return
         k = intrinsics(linfo, rinfo)
         s = 0.5
@@ -97,7 +111,7 @@ class DetectorNode(Node):
         t = time.time()
         for d in dets:
             item = {'label': d.label, 'confidence': d.confidence, 'bbox': list(d.bbox),
-                    'distance': None, 'x': None, 'y': None}
+                    'image_size': [left.shape[1], left.shape[0]], 'distance': None, 'x': None, 'y': None}
             pt = bbox_point(d.bbox, disp, k.fx, k.fy, k.cx, k.cy, k.baseline, scale=s)
             item['ranged_by'] = 'stereo'
             if pt is None:   # texture-less or at the image edge: use the floor contact point
@@ -113,6 +127,21 @@ class DetectorNode(Node):
             out.append(item)
             self._apply_rules(item, t)
         self._det_pub.publish(jmsg(out))
+
+    def _publish_without_position(self, dets, shape):
+        """Uncalibrated cameras: we know what it is, but not where it is."""
+        if not self._warned_uncalibrated:
+            self._warned_uncalibrated = True
+            self.get_logger().warn('cameras are not calibrated: objects are recognised but not put on the map')
+        self._det_pub.publish(jmsg([
+            {'label': d.label, 'confidence': d.confidence, 'bbox': list(d.bbox),
+             'image_size': [shape[1], shape[0]], 'distance': None, 'x': None, 'y': None} for d in dets]))
+
+    def _log_speed(self):
+        if self._times:
+            self.get_logger().info('detector: {:.0f} ms per image, {:.1f} images/s'.format(
+                1000.0 * sum(self._times) / len(self._times), len(self._times) / 30.0))
+        self._times = []
 
     def _apply_rules(self, det, t):
         for i, rule in enumerate(self._rules):

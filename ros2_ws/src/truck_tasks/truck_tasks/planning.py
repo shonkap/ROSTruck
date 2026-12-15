@@ -364,6 +364,22 @@ def approach_point(gm, target_xy, reachable, clearance, max_dist):
     return None if cell is None else gm.to_world(*cell)
 
 
+def parking_spot(gm, object_xy, truck_xy, reachable, clearance, max_dist):
+    """Where to stop next to an object: of the reachable cells with `clearance`
+    within max_dist of it, the one nearest the truck. The cell nearest the object
+    is often a pocket between it and other furniture, where a car gets stuck."""
+    ok = reachable & ~dilate(gm.grid >= OCCUPIED_MIN, clearance / gm.res)
+    rows, cols = np.nonzero(ok)
+    x = gm.x0 + (cols + 0.5) * gm.res
+    y = gm.y0 + (rows + 0.5) * gm.res
+    near = np.hypot(x - object_xy[0], y - object_xy[1]) <= max_dist
+    if not near.any():
+        return None
+    x, y = x[near], y[near]
+    i = int(np.argmin(np.hypot(x - truck_xy[0], y - truck_xy[1])))
+    return float(x[i]), float(y[i])
+
+
 def heading_error(pose, target):
     """Angle from the truck's nose to target, in (-pi, pi]; + = target on the left."""
     x, y, yaw = pose

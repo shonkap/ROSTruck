@@ -81,7 +81,8 @@
   <aside>
     <section>
       <h2>Camera</h2>
-      <img id="cam" alt="" style="width:100%;border-radius:6px;display:none;background:#000">
+      <div style="position:relative"><img id="cam" alt="" style="width:100%;border-radius:6px;display:none;background:#000">
+        <div id="boxes"></div></div>
       <div id="camnone" class="muted">no camera image</div>
     </section>
     <section>
@@ -390,6 +391,12 @@
     const planners = Object.entries(tk.modules || {}).filter(([, h]) => h.includes('request')).map(([n]) => n);
     const ms = state.mission || {};
     $('plannerhint').textContent = ms.planner_online ? 'LLM connected (' + (ms.links || []).join(', ') + ')' : planners.length ? 'planner: ' + planners.join(', ') : 'no planner module running yet (requests are queued on tasks/requests)';
+    $('boxes').innerHTML = (state.detections || []).filter((d) => d.image_size).map((d) => {
+      const [w, h] = d.image_size, [x0, y0, x1, y1] = d.bbox, pc = (v, of) => (100 * v / of).toFixed(1) + '%';
+      const where = d.distance != null ? ` ${d.distance.toFixed(1)} m` : '';
+      return `<div style="position:absolute;box-sizing:border-box;border:2px solid #3f6;left:${pc(x0, w)};top:${pc(y0, h)};width:${pc(x1 - x0, w)};height:${pc(y1 - y0, h)}">` +
+        `<span style="background:#3f6;color:#000;font-size:11px;padding:0 3px">${esc(d.label)} ${Math.round(d.confidence * 100)}%${where}</span></div>`;
+    }).join('');
     const live = ['running', 'asking', 'going_home'].includes(ms.state);
     $('mission').innerHTML = !ms.state || ms.state === 'idle' ? (ms.message ? `<div class="muted">${esc(ms.message)}</div>` : '') :
       `<div class="report"><b>Mission: ${esc(ms.goal)}</b> <span class="muted">${esc(ms.state)}</span>\n` +

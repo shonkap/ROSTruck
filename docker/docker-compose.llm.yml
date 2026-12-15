@@ -23,7 +23,7 @@ services:
       LLM_MODEL: ${LLM_MODEL:-qwen3-vl:8b-instruct}
       LLM_THREADS: ${LLM_THREADS:-}                     # CPU only: the physical cores are faster than all threads
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      LABELS: ${LABELS:-}                               # what the truck's detector knows, comma-separated
+      LABELS: ${LABELS:-}                               # comma-separated; empty = ask the truck's detector
       AUTO_RUN: ${AUTO_RUN:-false}                      # true = start missions without the button
 volumes:
   ollama-models:

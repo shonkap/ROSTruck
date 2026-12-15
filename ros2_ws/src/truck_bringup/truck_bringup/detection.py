@@ -43,6 +43,87 @@ class ColorBlobDetector(object):
         return out
 
 
+# The 80 everyday things of the COCO dataset, in the order the pretrained models use.
+COCO_LABELS = (
+    'person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,'
+    'parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,'
+    'tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,'
+    'tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,'
+    'hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,'
+    'keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,'
+    'hair drier,toothbrush').split(',')
+
+
+def use_gpu_if_possible(net):
+    """Run an OpenCV network on the Jetson's GPU. Returns 'GPU' or 'CPU'."""
+    if cv2.cuda.getCudaEnabledDeviceCount() < 1:
+        return 'CPU'
+    net.setPreferableBackend(cv2.dnn.DNN_BACKEND_CUDA)
+    net.setPreferableTarget(cv2.dnn.DNN_TARGET_CUDA_FP16)
+    return 'GPU'
+
+
+class YoloxDetector(object):
+    """Pretrained YOLOX (Apache 2.0), knows COCO_LABELS. Download: scripts/get_detector_models.py"""
+
+    INPUT = 416                 # px, what yolox_nano and yolox_tiny were exported for
+
+    def __init__(self, model_path, conf=0.4, nms=0.45, allow_gpu=True):
+        self.net = cv2.dnn.readNetFromONNX(model_path)
+        self.runs_on = use_gpu_if_possible(self.net) if allow_gpu else 'CPU'
+        self.names, self.conf, self.nms = COCO_LABELS, conf, nms
+        self._cells, self._strides = self._output_grid()
+
+    def _output_grid(self):
+        """The model gives one row per grid cell, for cells of 8, then 16, then 32 px."""
+        cells, strides = [], []
+        for stride in (8, 16, 32):
+            n = self.INPUT // stride
+            ys, xs = np.mgrid[0:n, 0:n]
+            cells.append(np.c_[xs.ravel(), ys.ravel()])
+            strides.append(np.full((n * n, 1), stride))
+        return np.vstack(cells).astype(np.float32), np.vstack(strides).astype(np.float32)
+
+    def detect(self, bgr):
+        scale = min(self.INPUT / float(bgr.shape[0]), self.INPUT / float(bgr.shape[1]))
+        self.net.setInput(self._fit_to_input(bgr, scale))
+        return self.parse(self.net.forward()[0], scale, bgr.shape)
+
+    def _fit_to_input(self, bgr, scale):
+        """Keeps the shape of things: scaled down, the rest filled with grey."""
+        small = cv2.resize(bgr, (int(bgr.shape[1] * scale), int(bgr.shape[0] * scale)))
+        padded = np.full((self.INPUT, self.INPUT, 3), 114, np.uint8)
+        padded[:small.shape[0], :small.shape[1]] = small
+        picture = padded.transpose(2, 0, 1)         # plain 0-255 BGR, as it was trained
+        # The model's first step, cut out of the file because the Jetson's OpenCV can't do
+        # it: the 4 pixels of every 2x2 block become 4 groups of channels.
+        blocks = [picture[:, row::2, col::2] for row, col in ((0, 0), (1, 0), (0, 1), (1, 1))]
+        return np.concatenate(blocks)[None].astype(np.float32)
+
+    def parse(self, rows, scale, shape):
+        """rows: [x, y, log w, log h, is-something, score per label] per grid cell."""
+        scores = rows[:, 5:] * rows[:, 4:5]
+        ids = scores.argmax(1)
+        best = scores[np.arange(len(rows)), ids]
+        keep = best >= self.conf
+        if not keep.any():
+            return []
+        rows, ids, best = rows[keep], ids[keep], best[keep]
+        centre = (rows[:, :2] + self._cells[keep]) * self._strides[keep] / scale
+        size = np.exp(rows[:, 2:4]) * self._strides[keep] / scale
+        corner = centre - size / 2
+        out = []
+        for k in np.unique(ids):                    # overlapping boxes of the same label -> the best one
+            of_label = np.nonzero(ids == k)[0]
+            boxes = np.c_[corner[of_label], size[of_label]].astype(float).tolist()
+            picked = cv2.dnn.NMSBoxes(boxes, best[of_label].astype(float).tolist(), self.conf, self.nms)
+            for i in of_label[np.array(picked).flatten().astype(int)]:
+                x0, y0 = np.maximum(corner[i], 0)
+                x1, y1 = np.minimum(corner[i] + size[i], (shape[1], shape[0]))
+                out.append(Detection(self.names[k], round(float(best[i]), 2), (int(x0), int(y0), int(x1), int(y1))))
+        return sorted(out, key=lambda d: -d.confidence)
+
+
 class OnnxDetector(object):
     """YOLO-style ONNX model through OpenCV DNN (CUDA on the Jetson if built in).
 

@@ -458,6 +458,21 @@ The default `color` backend is a demo that finds the red bin in the sim room;
 your trained model goes in as an ONNX file (OpenCV DNN, CUDA on the Jetson)
 or as a new class with `detect(bgr) -> [Detection]` in `detection.py`.
 
+**Pretrained model:** `detector:=true` on the truck runs YOLOX (Apache 2.0), which
+knows 80 everyday things (person, dog, chair, bottle, backpack, ...: `COCO_LABELS`
+in `detection.py`). The Jetson image downloads it. The web page draws boxes on the
+camera picture. Until the cameras are calibrated it recognises things but can't
+put them on the map, so `find_object` can't drive to them.
+
+```bash
+python3 scripts/get_detector_models.py                        # PC: into ./models
+python3 scripts/detector_bench.py picture.jpg                 # what it sees, and how fast
+# on the Jetson, inside the container (truck.sh shell):
+python3 /workspace/scripts/detector_bench.py --models /opt/models --truck http://localhost:8080
+```
+
+`detector_model:=yolox_nano` is faster, `yolox_tiny` (default) usually better.
+
 Minimal plugin skeleton (Python, Jetson-compatible):
 
 ```python

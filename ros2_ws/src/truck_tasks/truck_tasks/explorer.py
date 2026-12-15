@@ -25,7 +25,8 @@ from std_msgs.msg import Empty, String
 from truck_common.maps import save_nav2_map
 from truck_common.ros import PoseTracker, jparse, run_node
 from truck_tasks.places_node import normalize
-from truck_tasks.planning import CameraCoverage, approach_point, frontiers, mark_driven, reachable_free
+from truck_tasks.planning import (CameraCoverage, approach_point, frontiers, mark_driven, parking_spot,
+                                  reachable_free)
 from truck_tasks.ros_common import MapCache, ModuleAnnouncer
 
 
@@ -43,6 +44,7 @@ class Explorer(Node):
                                         # stereo can't see closer than ~0.25 m, so parking
                                         # with the cameras against furniture loses tracking
         p('approach_max', 1.2)          # m, how far from a frontier we may park to view it
+        p('park_within', 0.8)           # m from a found object, see parking_spot
         p('driven_radius', 0.35)        # m, floor around our own path counted as free
         p('save_dir', '')               # when set: map.png/yaml saved here after map_room
         self._map = MapCache(self)
@@ -172,8 +174,9 @@ class Explorer(Node):
             return
         gm = mark_driven(gm, self._driven + [pose[:2]], self.get_parameter('driven_radius').value)
         reach = reachable_free(gm, pose[:2], self.get_parameter('robot_radius').value)
-        goal = approach_point(gm, (lm['x'], lm['y']), reach, self.get_parameter('standoff').value,
-                              self.get_parameter('approach_max').value)
+        at, standoff = (lm['x'], lm['y']), self.get_parameter('standoff').value
+        goal = (parking_spot(gm, at, pose[:2], reach, standoff, self.get_parameter('park_within').value) or
+                approach_point(gm, at, reach, standoff, self.get_parameter('approach_max').value))
         if goal is None:
             return                                       # keep exploring, a way may turn up
         self._cmd.publish(Twist())

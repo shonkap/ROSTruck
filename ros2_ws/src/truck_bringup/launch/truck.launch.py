@@ -33,8 +33,16 @@ def _setup(context, *args, **kwargs):
                            LaunchConfiguration('map_name').perform(context))
     if not os.path.isdir(map_dir):
         os.makedirs(map_dir)
+    # image_proc only passes pictures on once the cameras are calibrated. The detector
+    # can recognise things without that, just not say where they are.
+    calibrated = all(os.path.exists(os.path.join(calib_dir, s + '.yaml')) for s in ('left', 'right'))
+    detector_params = {'backend': 'yolox',
+                       'model': os.path.join(LaunchConfiguration('models_dir').perform(context),
+                                             LaunchConfiguration('detector_model').perform(context) + '.onnx')}
+    if not calibrated:
+        detector_params.update(left_topic='stereo/left/image_raw', right_topic='stereo/right/image_raw')
     return rig_tfs(rig) + safety_and_detection(
-        rig, 'stereo/left/image_rect_color', 'stereo/right/image_rect') + [
+        rig, 'stereo/left/image_rect_color', 'stereo/right/image_rect', detector_params=detector_params) + [
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('fc_bridge'), 'launch', 'fc_bridge.launch.py')),
@@ -116,7 +124,10 @@ def generate_launch_description():
         DeclareLaunchArgument('fresh_map', default_value='true',
                               description='mapping: start map_name from scratch (false = extend)'),
         DeclareLaunchArgument('detector', default_value='false',
-                              description='object detector plugin (set backend/model in detector params)'),
+                              description='recognise objects in the camera picture'),
+        DeclareLaunchArgument('detector_model', default_value='yolox_tiny',
+                              description='yolox_tiny (better) or yolox_nano (faster)'),
+        DeclareLaunchArgument('models_dir', default_value='/opt/models'),
         DeclareLaunchArgument('guard', default_value='true',
                               description='collision guards: stereo (and lidar with lidar:=true)'),
         DeclareLaunchArgument('tasks', default_value='true',

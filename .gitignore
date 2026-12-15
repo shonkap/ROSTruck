@@ -24,3 +24,6 @@ sim/.sitl/
 # Saved maps (RTAB-Map databases are large); keep places.json if you like
 maps/
 bags/
+
+# Downloaded object detection models (scripts/get_detector_models.py)
+/models/

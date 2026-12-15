@@ -31,7 +31,7 @@ case "${1:-}" in
             *)      SIM=http://host.docker.internal:8080
                     export LLM_THREADS="${LLM_THREADS:-$(lscpu -p=CORE | grep -v '^#' | sort -u | wc -l)}" ;;
         esac
-        if [ "${2:-}" = sim ]; then export LINKS="wifi=$SIM" LABELS="${LABELS:-red_bin}"; fi
+        if [ "${2:-}" = sim ]; then export LINKS="wifi=$SIM"; fi
         echo "running the LLM on: $G"
         [ "$G" != cpu ] || echo "  (slow - for the GPU: ./scripts/install-docker-gpu.sh)"
         "${C[@]}" up -d --force-recreate

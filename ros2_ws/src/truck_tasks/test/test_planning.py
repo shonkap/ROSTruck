@@ -6,7 +6,7 @@ import pytest
 from truck_tasks.planning import (GridMap, astar, cost_map, dilate, frontiers, plan,
                                   pure_pursuit, reachable_free, approach_point, mark_driven,
                                   heading_error, ThreePointTurn, speed_for_curvature,
-                                  CameraCoverage, crop_known)
+                                  CameraCoverage, crop_known, parking_spot)
 
 
 def room(w=60, h=40, res=0.1, unknown_right=False):
@@ -291,3 +291,12 @@ def test_dilate_stops_at_the_map_edge():
     m = np.zeros((6, 8), bool)
     m[0, 0] = True
     assert sorted(zip(*[i.tolist() for i in np.nonzero(dilate(m, 1.0))])) == [(0, 0), (0, 1), (1, 0)]
+
+
+def test_parks_on_the_open_side_the_truck_comes_from():
+    gm = room()
+    gm.grid[10:13, 3:6] = 100                       # an object near the left wall
+    reach = reachable_free(gm, (2.0, 1.1), 0.2)
+    spot = parking_spot(gm, (0.45, 1.15), (2.0, 1.1), reach, 0.4, 0.8)
+    assert spot[0] > 0.95 and abs(spot[1] - 1.1) < 0.2
+    assert parking_spot(gm, (5.0, 1.0), (2.0, 1.1), reach & False, 0.4, 0.8) is None

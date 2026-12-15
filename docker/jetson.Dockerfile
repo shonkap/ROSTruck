@@ -39,6 +39,10 @@ RUN mkdir -p /opt/rplidar_ws/src && cd /opt/rplidar_ws/src \
     && cd /opt/rplidar_ws && /bin/bash -c "source ${ROS_SETUP} && colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release" \
     && rm -rf build log
 
+# Pretrained object detector (detector:=true), checksummed.
+COPY scripts/get_detector_models.py /tmp/
+RUN python3 /tmp/get_detector_models.py /opt/models
+
 ARG USERNAME=dev
 ARG USER_UID=1000
 ARG USER_GID=1000
