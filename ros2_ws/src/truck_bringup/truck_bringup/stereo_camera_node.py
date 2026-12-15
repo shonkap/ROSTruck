@@ -28,14 +28,14 @@ import time
 from collections import deque, namedtuple
 
 import cv2
+import numpy as np
 import rclpy
 import rclpy.time
-from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from sensor_msgs.srv import SetCameraInfo
 
 from truck_bringup import camera_info_yaml
-from truck_common.ros import CAMERA, run_node, u8
+from truck_common.ros import CAMERA, TruckNode, run_node, u8
 
 
 SIDES = ('left', 'right')
@@ -141,7 +141,7 @@ class Grabber(threading.Thread):
             return list(self.buf)
 
 
-class StereoCameraNode(Node):
+class StereoCameraNode(TruckNode):
     def __init__(self):
         super().__init__('stereo_camera_node')
         p = self.declare_parameter
@@ -285,7 +285,7 @@ class StereoCameraNode(Node):
                 cm.header.stamp = stamp
                 cm.header.frame_id = optical_frame(side)
                 cm.format = 'jpeg'
-                cm.data = u8(jpg.tobytes())
+                cm.data = u8(jpg)
                 self._cmp_pub[side].publish(cm)
         info = self._info[side]
         info.header.stamp = stamp
@@ -298,7 +298,7 @@ class StereoCameraNode(Node):
         img.height, img.width = frame.shape[0], frame.shape[1]
         img.encoding = 'bgr8'
         img.step = img.width * 3
-        img.data = u8(frame.tobytes())
+        img.data = u8(np.ascontiguousarray(frame))      # halves of a side-by-side frame aren't
         return img
 
     def _report(self):
@@ -338,7 +338,7 @@ class StereoCameraNode(Node):
         for gr in self._grabbers:
             gr.join(timeout=1.0)
             gr.cap.release()
-        Node.destroy_node(self)
+        TruckNode.destroy_node(self)
 
 
 def main(args=None):

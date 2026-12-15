@@ -10,7 +10,7 @@ server, no extra dependencies, Python 3.6 - runs on the Jetson or the PC.
 HTTP API (also handy for scripts):
     GET  /api/state      pose, path, FC status, tasks, planner reports, map info
     GET  /api/map.png    current occupancy map (row 0 = top = max y)
-    GET  /api/camera.jpg latest left camera frame (downscaled, ~5 Hz)
+    GET  /api/camera.jpg latest left camera frame (downscaled, at most ~5 Hz)
     POST /api/task       a task JSON, e.g. {"type": "goto", "waypoints": [[1, 2]]}
     POST /api/mission    a mission, the LLM's answer, or {"cancel": true} - see truck_tasks/mission.py
     POST /api/planner    {"via": "wifi"} the LLM container checking in (every ~2 s)
@@ -21,6 +21,10 @@ HTTP API (also handy for scripts):
     POST /api/save_map   save the current map as <map_dir>/map.png + map.yaml (nav2 format)
     POST /api/teleop     {"v": m/s, "w": rad/s} - hold-to-drive: send >= 5 Hz; stops
                          0.3 s after the last one. Refused while a task is running.
+
+Pictures cost CPU the Jetson needs for driving, so they are only made when asked
+for: the camera is received only while somebody is watching, the map is turned
+into a PNG once per new map.
 
 !! Anyone who can reach this port can send the truck somewhere. Keep it on a
 private network, or set `token` (then add ?token=... to the URL).
@@ -37,7 +41,6 @@ import cv2
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import OccupancyGrid, Path
-from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import BatteryState, Image
 from std_msgs.msg import String
@@ -45,7 +48,11 @@ from std_msgs.msg import String
 from truck_common.guards import Obstacles
 from truck_common.images import image_to_bgr
 from truck_common.maps import preview_png, save_nav2_map
-from truck_common.ros import LATCHED, PoseTracker, jmsg, jparse, run_node
+from truck_common.ros import LATCHED, PoseTracker, TruckNode, jmsg, jparse, run_node
+
+
+WATCHED_S = 10.0        # keep receiving the camera this long after the last request
+CAMERA_WAIT_S = 1.5     # how long the first picture request waits for the camera
 
 
 class WebState(object):
@@ -53,7 +60,6 @@ class WebState(object):
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.map_png = b''
         self.map_info = None
         self.map_version = 0
         self.pose = None
@@ -64,8 +70,7 @@ class WebState(object):
         self.reports = []
         self.steering = {}
         self.nav = {}
-        self.camera_jpg = b''
-        self.camera_time = 0.0
+        self.camera_time = 0.0      # when the last camera image arrived
         self.places = []
         self.record = {}
         self.mission = {}
@@ -76,7 +81,7 @@ class WebState(object):
         self.requests = []          # recent natural-language requests, for the LLM container
 
 
-class WebNode(Node):
+class WebNode(TruckNode):
     def __init__(self):
         super().__init__('web_node')
         self.declare_parameter('port', 8080)
@@ -90,6 +95,7 @@ class WebNode(Node):
         self.declare_parameter('teleop_max_turn', 1.0)      # rad/s
         self.state = WebState()
         self._last_map = None
+        self._map_picture = (None, b'')     # (the map it shows, PNG)
         self.token = self.get_parameter('token').value
         self._submit = self.create_publisher(String, 'tasks/submit', 10)
         self._place_pub = self.create_publisher(String, 'places/set', 10)
@@ -117,23 +123,27 @@ class WebNode(Node):
         self.create_subscription(String, 'fc/steering_report', self._on_steering, 10)
         self.create_subscription(String, 'nav/state', self._on_nav, 10)
         self.create_subscription(BatteryState, 'fc/battery', self._on_battery, 10)
-        self.create_subscription(Image, self.get_parameter('camera_topic').value, self._on_camera,
-                                 qos_profile_sensor_data)
         self.obstacles = Obstacles(self)
-        self._cam_last = 0.0
+        self._picture_lock = threading.Lock()   # one HTTP thread makes pictures at a time
+        self._camera_sub = None
+        self._camera_msg = None                 # the latest image, not yet a JPEG
+        self._camera_jpg = b''
+        self._camera_jpg_time = 0.0
+        self._watched = 0.0                     # last time somebody asked for anything
+        self._camera_period = 1.0 / self.get_parameter('camera_hz').value
+        self._camera_width = self.get_parameter('camera_width').value
         self._pose = PoseTracker(self, max_age=None)
         self.create_timer(0.2, self._update_pose)
+        self.create_timer(0.2, self._receive_camera_if_watched)
         self.static_dir = os.path.join(get_package_share_directory('truck_web'), 'static')
 
     # ---------------------------------------------------------- ROS inputs
     def _on_map(self, msg):
-        self._last_map = msg
         i = msg.info
+        self._last_map = msg
         if i.width == 0:
             return
-        png = preview_png(msg)
         with self.state.lock:
-            self.state.map_png = png
             self.state.map_version += 1
             self.state.map_info = {'width': i.width, 'height': i.height, 'resolution': i.resolution,
                                    'origin': [i.origin.position.x, i.origin.position.y],
@@ -184,23 +194,60 @@ class WebNode(Node):
             self.state.battery = {'voltage': msg.voltage if msg.voltage == msg.voltage else None,
                                   'percentage': msg.percentage if msg.percentage == msg.percentage else None}
 
+    def watched(self):
+        """Somebody is looking at the page (anything it fetches counts)."""
+        self._watched = time.time()
+
+    def _receive_camera_if_watched(self):
+        """Timer: subscribe to the camera while somebody watches, else don't."""
+        watching = time.time() - self._watched < WATCHED_S
+        if watching and self._camera_sub is None:
+            self._camera_sub = self.create_subscription(
+                Image, self.get_parameter('camera_topic').value, self._on_camera, qos_profile_sensor_data)
+        elif not watching and self._camera_sub is not None:
+            self.destroy_subscription(self._camera_sub)
+            self._camera_sub = self._camera_msg = None
+            self._camera_jpg = b''
+            with self.state.lock:
+                self.state.camera_time = 0.0
+
     def _on_camera(self, msg):
-        now = time.time()
-        if now - self._cam_last < 1.0 / self.get_parameter('camera_hz').value:
-            return
-        self._cam_last = now
+        self._camera_msg = msg
+        with self.state.lock:
+            self.state.camera_time = time.time()
+
+    def map_png(self):
+        """The current map as a PNG (b'' = no map yet), made once per map."""
+        msg = self._last_map
+        if msg is None or msg.info.width == 0:
+            return b''
+        with self._picture_lock:
+            if self._map_picture[0] is not msg:
+                self._map_picture = (msg, preview_png(msg))
+            return self._map_picture[1]
+
+    def camera_jpg(self):
+        """The current camera image as a JPEG, or b'' without a camera. Waits a
+        moment when nobody was watching and the camera isn't received yet."""
+        end = time.time() + CAMERA_WAIT_S
+        while self._camera_msg is None and time.time() < end:
+            time.sleep(0.05)
+        with self._picture_lock:
+            msg, now = self._camera_msg, time.time()
+            if msg is not None and now - self._camera_jpg_time >= self._camera_period:
+                self._camera_jpg, self._camera_jpg_time = self._encode_camera(msg), now
+            return self._camera_jpg
+
+    def _encode_camera(self, msg):
         try:
             img = image_to_bgr(msg)
-            w = self.get_parameter('camera_width').value
-            if img.shape[1] > w:
-                img = cv2.resize(img, (w, int(img.shape[0] * w / img.shape[1])), interpolation=cv2.INTER_AREA)
-            ok, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 75])
-        except ValueError:
-            return
-        if ok:
-            with self.state.lock:
-                self.state.camera_jpg = jpg.tobytes()
-                self.state.camera_time = now
+        except ValueError:              # an image format we don't know
+            return b''
+        w = self._camera_width
+        if img.shape[1] > w:
+            img = cv2.resize(img, (w, int(img.shape[0] * w / img.shape[1])), interpolation=cv2.INTER_AREA)
+        ok, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        return jpg.tobytes() if ok else b''
 
     def teleop(self, v, w):
         """Returns an error string, or None if accepted."""
@@ -328,6 +375,7 @@ def make_handler(node):
         def do_GET(self):
             if not self._authorized():
                 return self._send(403, '{"error": "bad token"}')
+            node.watched()
             path = urlparse(self.path).path
             if path in ('/', '/index.html'):
                 with open(os.path.join(node.static_dir, 'index.html'), 'rb') as f:
@@ -335,12 +383,10 @@ def make_handler(node):
             if path == '/api/state':
                 return self._send(200, json.dumps(node.snapshot(), default=str))
             if path == '/api/camera.jpg':
-                with node.state.lock:
-                    jpg = node.state.camera_jpg
+                jpg = node.camera_jpg()
                 return self._send(200, jpg, 'image/jpeg') if jpg else self._send(404, '{}')
             if path == '/api/map.png':
-                with node.state.lock:
-                    png = node.state.map_png
+                png = node.map_png()
                 return self._send(200, png, 'image/png') if png else self._send(404, '{}')
             return self._send(404, '{"error": "not found"}')
 

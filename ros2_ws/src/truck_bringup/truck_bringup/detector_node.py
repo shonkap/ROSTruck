@@ -25,7 +25,6 @@ and add it to make_detector() below. Python 3.6 compatible.
 import json
 import time
 
-from rclpy.node import Node
 from rclpy.time import Time
 from std_msgs.msg import String
 
@@ -33,7 +32,7 @@ from truck_bringup.detection import (ColorBlobDetector, LandmarkMap, OnnxDetecto
                                      quat_rotate, rule_matches)
 from truck_bringup.stereo_pair import Disparity, StereoPair, bbox_point, ground_point, intrinsics
 from truck_common.images import image_to_bgr
-from truck_common.ros import LATCHED, Tf, jmsg, run_node
+from truck_common.ros import LATCHED, Tf, TruckNode, jmsg, run_node
 
 
 def make_detector(node):
@@ -48,7 +47,7 @@ def make_detector(node):
     raise ValueError('unknown detector backend ' + backend)
 
 
-class DetectorNode(Node):
+class DetectorNode(TruckNode):
     def __init__(self):
         super().__init__('detector')
         p = self.declare_parameter

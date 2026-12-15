@@ -7,7 +7,7 @@ mavlink_bridge_node:
     source_system: 1
     source_component: 191      # MAV_COMP_ID_ONBOARD_COMPUTER
 
-    poll_rate_hz: 100.0
+    poll_rate_hz: 50.0         # how often to look for FC messages; each look costs CPU
     imu_rate_hz: 20.0
     gps_rate_hz: 5.0
     battery_rate_hz: 2.0

@@ -4,7 +4,9 @@ import json
 import math
 
 import rclpy
+from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos_event import PublisherEventCallbacks, SubscriptionEventCallbacks
 from rclpy.time import Time
 from std_msgs.msg import String
 
@@ -18,13 +20,42 @@ LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
 CAMERA = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
 
 
+class TruckNode(Node):
+    """A ROS node that costs less CPU. Use it instead of rclpy's Node.
+
+    Each time a Python node wakes up (for a message or a timer) rclpy goes
+    through everything the node listens to. Most of that list is extras we
+    never use, so they are left out:
+      - one listener per topic that only prints a warning when the two ends of
+        a topic have incompatible QoS settings. If a topic stays silent, check
+        that by hand: ros2 topic info -v <topic>
+      - the services behind "ros2 param get/set". Our settings come from the
+        launch files and are read at start-up.
+    """
+
+    def __init__(self, name, **kwargs):
+        kwargs.setdefault('start_parameter_services', False)
+        super().__init__(name, **kwargs)
+
+    def create_publisher(self, *args, **kwargs):
+        kwargs.setdefault('event_callbacks', PublisherEventCallbacks(use_default_callbacks=False))
+        return super().create_publisher(*args, **kwargs)
+
+    def create_subscription(self, *args, **kwargs):
+        kwargs.setdefault('event_callbacks', SubscriptionEventCallbacks(use_default_callbacks=False))
+        return super().create_subscription(*args, **kwargs)
+
+
 def u8(data):
-    """bytes -> what a uint8[] message field (Image.data, ...) takes without a copy loop.
+    """bytes or a uint8 numpy array -> what a uint8[] message field (Image.data,
+    ...) takes without a copy loop.
 
     Humble's generated setters check every element of anything that isn't an
     array.array('B'): 0.7 s for one 640x480 bgr8 image on the Nano, vs 2 ms.
     """
-    return array.array('B', data)
+    out = array.array('B')
+    out.frombytes(data)
+    return out
 
 
 def jmsg(obj):
@@ -83,6 +114,11 @@ class Tf(object):
         self.buffer = tf2_ros.Buffer()
         self._listener = tf2_ros.TransformListener(self.buffer, node)
 
+    def stop_listening(self):
+        """For nodes that only need a fixed mounting position: once it is
+        known, no more wake-ups for every pose the mapper sends."""
+        self._listener.unregister()
+
     def lookup(self, target, source, stamp=None):
         """TransformStamped (at `stamp`, else the latest), or None."""
         try:
@@ -112,3 +148,11 @@ class PoseTracker(Tf):
 
     def pose(self):
         return self.pose2d(self._frames[0], self._frames[1], self._max_age)
+
+    def pose_at(self, stamp):
+        """Where the truck was at a message's time stamp. None if that isn't
+        known (yet): the mapper needs a moment to work out each scan."""
+        t = self.lookup(self._frames[0], self._frames[1], Time.from_msg(stamp))
+        if t is None:
+            return None
+        return t.transform.translation.x, t.transform.translation.y, yaw_from_quat(t.transform.rotation)

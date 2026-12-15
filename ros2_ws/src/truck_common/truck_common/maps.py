@@ -13,13 +13,22 @@ def grid_array(msg):
     return np.asarray(msg.data, dtype=np.int16).reshape(i.height, i.width)
 
 
+def _preview_colours():
+    """Colour (BGR) of every cell value, as a table indexed by the value as uint8."""
+    values = np.arange(256, dtype=np.uint8).astype(np.int8)
+    table = np.full((256, 3), (60, 56, 52), np.uint8)                       # unknown
+    table[(values >= 0) & (values < FREE_MAX)] = (240, 240, 236)            # free
+    table[(values >= FREE_MAX) & (values < OCCUPIED_MIN)] = (170, 170, 170)   # uncertain
+    table[values >= OCCUPIED_MIN] = (40, 40, 40)                            # occupied
+    return table
+
+
+PREVIEW_COLOURS = _preview_colours()
+
+
 def preview_png(msg):
     """Coloured PNG for the web page (row 0 = top = max y)."""
-    g = grid_array(msg)
-    img = np.full(g.shape + (3,), (60, 56, 52), np.uint8)                 # unknown (BGR)
-    img[(g >= 0) & (g < FREE_MAX)] = (240, 240, 236)                    # free
-    img[(g >= FREE_MAX) & (g < OCCUPIED_MIN)] = (170, 170, 170)        # uncertain
-    img[g >= OCCUPIED_MIN] = (40, 40, 40)                                # occupied
+    img = PREVIEW_COLOURS[grid_array(msg).astype(np.uint8)]
     ok, buf = cv2.imencode('.png', np.flipud(img))
     return buf.tobytes() if ok else b''
 

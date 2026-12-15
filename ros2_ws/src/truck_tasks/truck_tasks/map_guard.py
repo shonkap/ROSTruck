@@ -17,11 +17,10 @@ localization's, so it stops a little closer than the lidar guard.
 import math
 
 import numpy as np
-from rclpy.node import Node
 
 from truck_common.guards import GuardPublisher, corridor_distances
 from truck_common.maps import OCCUPIED_MIN
-from truck_common.ros import PoseTracker, run_node
+from truck_common.ros import PoseTracker, TruckNode, run_node
 from truck_tasks.ros_common import MapCache
 
 
@@ -51,7 +50,7 @@ def map_distances(grid, pose, front_x, rear_x, half_width, look=1.0):
     return corridor_distances(to_base(pts, pose), front_x, rear_x, half_width)
 
 
-class MapGuard(Node):
+class MapGuard(TruckNode):
     def __init__(self):
         super().__init__('map_guard')
         p = self.declare_parameter

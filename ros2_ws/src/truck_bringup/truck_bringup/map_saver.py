@@ -6,13 +6,12 @@ Writes <output>.png (white = free, black = occupied, grey = unknown) and
 <output>.yaml, and prints how much of the map is known. Python 3.6 compatible.
 """
 from nav_msgs.msg import OccupancyGrid
-from rclpy.node import Node
 
 from truck_common.maps import save_nav2_map
-from truck_common.ros import LATCHED, run_node
+from truck_common.ros import LATCHED, TruckNode, run_node
 
 
-class MapSaver(Node):
+class MapSaver(TruckNode):
     def __init__(self):
         super().__init__('map_saver')
         self.declare_parameter('output', '~/maps/map')

@@ -241,11 +241,10 @@ class Mission(object):
 
 
 def main(args=None):
-    from rclpy.node import Node
     from std_msgs.msg import String
-    from truck_common.ros import LATCHED, PoseTracker, jmsg, jparse, run_node
+    from truck_common.ros import LATCHED, PoseTracker, TruckNode, jmsg, jparse, run_node
 
-    class MissionNode(Node):
+    class MissionNode(TruckNode):
         def __init__(self):
             super().__init__('mission')
             p = self.declare_parameter

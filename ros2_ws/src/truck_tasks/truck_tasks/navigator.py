@@ -26,13 +26,12 @@ import math
 
 from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Path
-from rclpy.node import Node
 from std_msgs.msg import Empty, String
 
 from truck_tasks.planning import (ThreePointTurn, heading_error, path_blocked, plan, pure_pursuit,
                                   speed_for_curvature)
 from truck_common.guards import LiveObstacles, Obstacles
-from truck_common.ros import LATCHED, PoseTracker, jmsg, jparse, run_node
+from truck_common.ros import LATCHED, PoseTracker, TruckNode, jmsg, jparse, run_node
 from truck_tasks.places_node import normalize, resolve_waypoints
 from truck_tasks.ros_common import MapCache, ModuleAnnouncer
 
@@ -43,7 +42,7 @@ MIN_REPLAN_GAP = 0.5        # s between replans when something blocks the path
 LOST_BACKUP_SPEED = 0.15    # m/s, backing away when localization is lost
 
 
-class Navigator(Node):
+class Navigator(TruckNode):
     def __init__(self):
         super().__init__('navigator')
         p = self.declare_parameter
@@ -86,7 +85,7 @@ class Navigator(Node):
         # nearest obstacle ahead of / behind the bumpers over all collision guards
         self._obstacles = Obstacles(self)
         # what the lidar/cameras see right now (a cat, a person), for planning around it
-        self._live = LiveObstacles(self, self._pose.pose)
+        self._live = LiveObstacles(self, self._pose.pose_at)
         self._task = ModuleAnnouncer(self, 'navigator', ['goto'], self._on_task,
                                      lambda: self._stop('aborted'))
 

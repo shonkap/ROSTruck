@@ -34,7 +34,6 @@ import math
 import os
 import time
 
-from rclpy.node import Node
 try:
     from rclpy.executors import ExternalShutdownException
 except ImportError:                     # older rclpy
@@ -61,7 +60,7 @@ from fc_bridge.steering_monitor import SteeringMonitor, normalized_steering
 from fc_bridge.vision import VisionFeed
 from truck_common.battery import lipo_fraction
 from truck_common.guards import SOURCES, topic as guard_topic
-from truck_common.ros import Tf, jmsg, rpy_from_quat, run_node
+from truck_common.ros import Tf, TruckNode, jmsg, rpy_from_quat, run_node
 
 MAV = mavutil.mavlink
 
@@ -79,7 +78,7 @@ ANGULAR_VEL_VAR = 0.01 ** 2      # (rad/s)^2
 LINEAR_ACCEL_VAR = 0.1 ** 2      # (m/s^2)^2
 
 
-class MavlinkBridgeNode(Node):
+class MavlinkBridgeNode(TruckNode):
     def __init__(self):
         super().__init__('mavlink_bridge_node')
 
@@ -88,7 +87,7 @@ class MavlinkBridgeNode(Node):
         p('baud', 115200)
         p('source_system', 1)
         p('source_component', MAV.MAV_COMP_ID_ONBOARD_COMPUTER)
-        p('poll_rate_hz', 100.0)
+        p('poll_rate_hz', 50.0)
         p('imu_rate_hz', 20.0)
         p('gps_rate_hz', 5.0)
         p('battery_rate_hz', 2.0)

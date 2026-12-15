@@ -12,13 +12,12 @@ Out:  stereo/{left,right}/image_raw, stereo/{left,right}/camera_info
 Same topic names as the real truck's stereo_camera_node, so everything
 downstream (SLAM launch, calibration checks) is shared between sim and truck.
 """
-from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
-from truck_common.ros import CAMERA, run_node
+from truck_common.ros import CAMERA, TruckNode, run_node
 
 
-class StereoRelay(Node):
+class StereoRelay(TruckNode):
     def __init__(self):
         super().__init__('stereo_relay')
         self.declare_parameter('baseline', 0.10)

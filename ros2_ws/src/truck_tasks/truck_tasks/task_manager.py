@@ -5,14 +5,13 @@ tasks/submit; executor modules (navigator, explorer, future plugins)
 register the types they handle on tasks/modules and get work on
 tasks/dispatch. See ros_common.py for the full bus description.
 """
-from rclpy.node import Node
 from std_msgs.msg import String
 
-from truck_common.ros import LATCHED, jmsg, jparse, run_node
+from truck_common.ros import LATCHED, TruckNode, jmsg, jparse, run_node
 from truck_tasks.task_core import TaskBoard
 
 
-class TaskManager(Node):
+class TaskManager(TruckNode):
     def __init__(self):
         super().__init__('task_manager')
         self.board = TaskBoard()

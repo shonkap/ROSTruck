@@ -19,18 +19,17 @@ import math
 import os
 
 from geometry_msgs.msg import PoseStamped, Twist
-from rclpy.node import Node
 from std_msgs.msg import Empty, String
 
 from truck_common.maps import save_nav2_map
-from truck_common.ros import PoseTracker, jparse, run_node
+from truck_common.ros import PoseTracker, TruckNode, jparse, run_node
 from truck_tasks.places_node import normalize
 from truck_tasks.planning import (CameraCoverage, approach_point, frontiers, mark_driven, parking_spot,
                                   reachable_free)
 from truck_tasks.ros_common import MapCache, ModuleAnnouncer
 
 
-class Explorer(Node):
+class Explorer(TruckNode):
     def __init__(self):
         super().__init__('explorer')
         p = self.declare_parameter

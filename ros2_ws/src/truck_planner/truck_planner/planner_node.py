@@ -20,17 +20,16 @@ Without credentials it falls back to a small keyword planner and says so.
 import threading
 import time
 
-from rclpy.node import Node
 from std_msgs.msg import String
 
-from truck_common.ros import LATCHED, PoseTracker, jmsg, jparse, run_node
+from truck_common.ros import LATCHED, PoseTracker, TruckNode, jmsg, jparse, run_node
 from truck_planner.llm import DEFAULT_MODEL, PlannerError, make_client, plan_with_claude
 from truck_planner.planner_core import build_context, rule_based_plan, summarize_map, validate_plan
 from truck_tasks.planning import approach_point, frontiers, mark_driven, reachable_free
 from truck_tasks.ros_common import MapCache, ModuleAnnouncer
 
 
-class PlannerNode(Node):
+class PlannerNode(TruckNode):
     def __init__(self):
         super().__init__('planner')
         self.declare_parameter('model', DEFAULT_MODEL)

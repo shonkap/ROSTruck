@@ -21,12 +21,11 @@ import math
 import os
 import time
 
-from rclpy.node import Node
 from sensor_msgs.msg import BatteryState
 from std_msgs.msg import String
 
 from truck_common.battery import LowBattery
-from truck_common.ros import LATCHED, jmsg, jparse, run_node
+from truck_common.ros import LATCHED, TruckNode, jmsg, jparse, run_node
 from truck_tasks.places_node import normalize
 
 
@@ -83,7 +82,7 @@ def request_poweroff(path, boot_id_file=BOOT_ID):
     os.rename(path + '.tmp', path)
 
 
-class WatchdogNode(Node):
+class WatchdogNode(TruckNode):
     def __init__(self):
         super().__init__('watchdog')
         p = self.declare_parameter

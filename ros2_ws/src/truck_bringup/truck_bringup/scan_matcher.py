@@ -12,6 +12,7 @@ import numpy as np
 
 HIT, MISS = 0.85, -0.40
 L_MIN, L_MAX = -2.0, 3.5
+WALL_MARGIN = 0.7        # m around the walls; further out a scan point counts as 0
 
 
 class ScanMapper(object):
@@ -27,23 +28,43 @@ class ScanMapper(object):
         self.lost = 0                # consecutive scans that did not match
         self.updates = 0
         self._map_pose = None        # where the map was last updated
-        self._fields = None
+        self._wall_distance = None   # m to the nearest wall; None = the map changed
+        self._fields = {}            # sigma -> likelihood, made from _wall_distance
+        self._field_start = 0.0, 0.0
 
     # ------------------------------------------------------------ geometry
 
     def _cells(self, pts, pose):
-        c, s = math.cos(pose[2]), math.sin(pose[2])
+        """Nx2 grid cells of scan points seen from pose. With a column of yaws
+        in pose[2]: the cells for the first yaw, then the second, ..."""
+        c, s = np.cos(pose[2]), np.sin(pose[2])
         x = pose[0] + c * pts[:, 0] - s * pts[:, 1]
         y = pose[1] + s * pts[:, 0] + c * pts[:, 1]
-        return np.c_[(x - self.origin) / self.res - 0.5, (y - self.origin) / self.res - 0.5]
+        return np.column_stack([x.ravel(), y.ravel()]) / self.res - self.origin / self.res - 0.5
+
+    def _wall_area(self, occupied):
+        """(x0, y0, x1, y1): the cells around all walls, with WALL_MARGIN to spare."""
+        cols, rows = np.flatnonzero(occupied.any(0)), np.flatnonzero(occupied.any(1))
+        if not len(cols):
+            return 0, 0, self.n, self.n
+        margin = int(math.ceil(WALL_MARGIN / self.res))
+        return (max(0, cols[0] - margin), max(0, rows[0] - margin),
+                min(self.n, cols[-1] + margin + 1), min(self.n, rows[-1] + margin + 1))
 
     def _field(self, sigma):
-        """Likelihood of a scan point per cell: 1 on a wall, fading over sigma m."""
-        if self._fields is None:
-            occ = self.logodds > 0.5
-            d = cv2.distanceTransform(np.where(occ, 0, 255).astype(np.uint8), cv2.DIST_L2, 5) * self.res
-            self._fields = d
-        return np.exp(-0.5 * (self._fields / sigma) ** 2).astype(np.float32)
+        """Likelihood of a scan point per cell: 1 on a wall, fading over sigma m.
+        Returns (field, x0, y0): only the area around the walls, which starts at
+        cell x0, y0. Kept until the map changes."""
+        if self._wall_distance is None:
+            occupied = self.logodds > 0.5
+            x0, y0, x1, y1 = self._wall_area(occupied)
+            not_wall = np.where(occupied[y0:y1, x0:x1], 0, 255).astype(np.uint8)
+            self._wall_distance = cv2.distanceTransform(not_wall, cv2.DIST_L2, 5) * self.res
+            self._field_start = float(x0), float(y0)
+            self._fields = {}
+        if sigma not in self._fields:
+            self._fields[sigma] = cv2.exp(-0.5 / sigma ** 2 * self._wall_distance ** 2)
+        return (self._fields[sigma],) + self._field_start
 
     def _search(self, pts, centre, span, step, span_a, step_a, sigma):
         """Best pose on a regular grid around centre. Returns (pose, score)."""
@@ -51,19 +72,17 @@ class ScanMapper(object):
         ox, oy = [o.ravel() for o in np.meshgrid(off, off)]
         # a slight pull towards the prediction: decides ties along bare corridors
         pull = 0.02 * (ox ** 2 + oy ** 2) / max(span, 1e-6) ** 2
-        field = self._field(sigma)
-        best, best_s, best_raw = None, -1.0, 0.0
-        for da in np.arange(-span_a, span_a + 1e-9, step_a):
-            c = self._cells(pts, (centre[0], centre[1], centre[2] + da))
-            u = (c[:, 0:1] + ox[None, :] / self.res).astype(np.float32)
-            v = (c[:, 1:2] + oy[None, :] / self.res).astype(np.float32)
-            raw = cv2.remap(field, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0).mean(0)
-            s = raw - pull
-            k = int(np.argmax(s))
-            if s[k] > best_s:
-                best_s, best_raw = s[k], float(raw[k])
-                best = np.array([centre[0] + ox[k], centre[1] + oy[k], centre[2] + da])
-        return best, best_raw
+        turns = np.arange(-span_a, span_a + 1e-9, step_a)
+        field, x0, y0 = self._field(sigma)
+        # One row per turn and scan point, one column per offset: a single
+        # remap() looks up every candidate pose at once.
+        cells = self._cells(pts, (centre[0], centre[1], centre[2] + turns[:, None]))
+        u = np.add.outer((cells[:, 0] - x0).astype(np.float32), (ox / self.res).astype(np.float32))
+        v = np.add.outer((cells[:, 1] - y0).astype(np.float32), (oy / self.res).astype(np.float32))
+        found = cv2.remap(field, u, v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        raw = found.reshape(len(turns), len(pts), len(ox)).mean(1)
+        t, k = np.unravel_index(int(np.argmax(raw - pull)), raw.shape)
+        return np.array([centre[0] + ox[k], centre[1] + oy[k], centre[2] + turns[t]]), float(raw[t, k])
 
     # -------------------------------------------------------------- update
 
@@ -98,21 +117,29 @@ class ScanMapper(object):
         return True
 
     def _integrate(self, pts, sensor):
+        """Draw one scan into the map: free along each beam, a wall at its end."""
         ends = np.round(self._cells(pts, self.pose)).astype(np.int32)
-        start = tuple(int(v) for v in np.round(self._cells(np.array([sensor], float), self.pose))[0])
-        free = np.zeros((self.n, self.n), np.uint8)
-        for e in ends:
-            cv2.line(free, start, (int(e[0]), int(e[1])), 1)
-        inside = ((ends >= 0) & (ends < self.n)).all(1)
-        hit = np.zeros_like(free)
-        hit[ends[inside, 1], ends[inside, 0]] = 1
-        hit, free = hit > 0, free > 0
-        free &= ~hit
-        self.logodds[hit] += HIT
-        self.logodds[free] += MISS
-        np.clip(self.logodds, L_MIN, L_MAX, out=self.logodds)
-        self.seen |= hit | free
-        self._fields = None
+        start = np.round(self._cells(np.array([sensor], float), self.pose)).astype(np.int32)
+        # Only the part of the map this scan covers is touched.
+        corners = np.clip(np.vstack([ends, start]), 0, self.n - 1)
+        (x0, y0), (x1, y1) = corners.min(0), corners.max(0) + 1
+        area = slice(y0, y1), slice(x0, x1)
+        ends, start = ends - (x0, y0), start - (x0, y0)
+
+        beams = np.stack([np.broadcast_to(start, ends.shape), ends], axis=1).astype(np.int32)
+        free = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.polylines(free, list(beams), False, 1)
+        inside = ((ends >= 0) & (ends < (x1 - x0, y1 - y0))).all(1)
+        hit = np.zeros(free.shape, bool)
+        hit[ends[inside, 1], ends[inside, 0]] = True
+        free = (free > 0) & ~hit
+
+        logodds = self.logodds[area]             # a view: changes go into the map
+        logodds[hit] += HIT
+        logodds[free] += MISS
+        np.clip(logodds, L_MIN, L_MAX, out=logodds)
+        self.seen[area] |= hit | free
+        self._wall_distance = None
         self._map_pose = self.pose.copy()
         self.updates += 1
 
@@ -132,7 +159,7 @@ class ScanMapper(object):
                 return False
             self.logodds, self.seen = d['logodds'].astype(np.float32), d['seen'].astype(bool)
             self.pose = d['pose'].astype(float)
-        self._fields = None
+        self._wall_distance = None
         self._map_pose = self.pose.copy()
         self.updates = 5
         return True

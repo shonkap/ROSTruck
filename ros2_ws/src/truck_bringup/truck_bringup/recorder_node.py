@@ -21,10 +21,9 @@ import signal
 import subprocess
 import time
 
-from rclpy.node import Node
 from std_msgs.msg import String
 
-from truck_common.ros import LATCHED, jmsg, jparse, run_node
+from truck_common.ros import LATCHED, TruckNode, jmsg, jparse, run_node
 
 PRESETS = {
     'slam': ['/stereo/left/image_raw', '/stereo/left/camera_info', '/stereo/right/image_raw',
@@ -52,7 +51,7 @@ def dir_size_mb(path):
     return total / 1e6
 
 
-class RecorderNode(Node):
+class RecorderNode(TruckNode):
     def __init__(self):
         super().__init__('recorder')
         self.declare_parameter('dir', '~/.ros/bags')
@@ -140,7 +139,7 @@ class RecorderNode(Node):
 
     def destroy_node(self):
         self._stop_rec('stopped (shutdown)')
-        Node.destroy_node(self)
+        TruckNode.destroy_node(self)
 
 
 def main(args=None):

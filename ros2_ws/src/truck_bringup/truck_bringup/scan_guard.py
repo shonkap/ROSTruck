@@ -8,13 +8,13 @@ truck_common/guards.py). The lidar only sees its own scan plane (260 mm up):
 low things are left to the stereo and map guards.
 """
 import numpy as np
-from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
 from sensor_msgs.msg import LaserScan, PointCloud2
 
 from truck_common.clouds import xy_to_cloud
 from truck_common.guards import GuardPublisher, corridor_distances
-from truck_common.ros import Tf, run_node
+from truck_common.ros import Tf, TruckNode, run_node
 
 
 def scan_to_points(ranges, angle_min, angle_increment, range_min, range_max, mount):
@@ -26,7 +26,14 @@ def scan_to_points(ranges, angle_min, angle_increment, range_min, range_max, mou
     return np.c_[mount[0] + r * np.cos(a), mount[1] + r * np.sin(a)]
 
 
-class ScanGuard(Node):
+def mid_scan_stamp(msg):
+    """Time stamp of the middle of a scan. The mapper's pose and the guard's
+    points both carry it, so that they can be matched exactly."""
+    ns = msg.header.stamp.sec * 10 ** 9 + msg.header.stamp.nanosec + int(0.5e9 * msg.scan_time)
+    return Time(nanoseconds=ns).to_msg()
+
+
+class ScanGuard(TruckNode):
     def __init__(self):
         super().__init__('scan_guard')
         p = self.declare_parameter
@@ -50,11 +57,12 @@ class ScanGuard(Node):
             self._mount = self._tf.pose2d('base_link', msg.header.frame_id or g('laser_frame'))
             if self._mount is None:
                 return
+            self._tf.stop_listening()
             self.get_logger().info('laser mount in base_link: x {:.2f} y {:.2f} yaw {:.2f}'.format(*self._mount))
         pts = scan_to_points(msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min,
                              msg.range_max, self._mount)
         front, rear = corridor_distances(pts, g('front_x'), g('rear_x'), g('half_width'))
-        self._points.publish(xy_to_cloud(pts, 'base_link', msg.header.stamp))
+        self._points.publish(xy_to_cloud(pts, 'base_link', mid_scan_stamp(msg)))
         self._out.publish(front, rear, g('stop_distance'), g('slow_distance'), g('max_speed'))
 
 

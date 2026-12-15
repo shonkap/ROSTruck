@@ -611,6 +611,27 @@ idle modules (task manager, watchdog, places, recorder) ~4 % each. A Jetson
 Nano core is roughly 4-5x slower than this PC's, which is why SLAM runs on
 the PC for now and the Python modules are kept light.
 
+2026-12-15, lidar mapper set-up, truck standing still, % of one PC core (still
+to be measured on the Jetson):
+
+| | before | after |
+|---|---|---|
+| all the truck's Python modules together | 97 % | 69 % |
+| fc_bridge | 12 % | 7 % |
+| web page | 13 % | 7 % |
+| navigator | 8 % | 5 % |
+| lidar mapper, per scan while driving | 3.9 ms | 1.7 ms |
+
+What to keep in mind when adding a module:
+
+- Base it on `TruckNode` (`truck_common/ros.py`), not rclpy's `Node`. Every
+  wake-up of a Python node walks through all it listens to; `TruckNode` leaves
+  out the extras. So `ros2 param get/set` doesn't work on these nodes, and a
+  topic that stays silent because of mismatched QoS gives no warning from
+  them: check with `ros2 topic info -v <topic>`.
+- Wake up less often: timers and topics cost more than the work they do.
+- Make pictures only when somebody asks (see `web_node.py`).
+
 Sim-only: Gazebo publishes `/clock` every 1 ms physics step; `clock_relay`
 re-publishes it at 100 Hz, which cut every sim-time Python node from ~30-45 %
 to ~4-13 % of a core.

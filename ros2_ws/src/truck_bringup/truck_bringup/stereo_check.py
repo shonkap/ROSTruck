@@ -17,16 +17,15 @@ import math
 
 import cv2
 import numpy as np
-from rclpy.node import Node
 
 from truck_bringup.camera_info_yaml import baseline_m
 from truck_bringup.stereo_pair import (StereoPair, disparity_sgbm, rectify_maps, row_error_board,
                                        row_error_features)
 from truck_common.images import image_to_bgr
-from truck_common.ros import run_node
+from truck_common.ros import TruckNode, run_node
 
 
-class StereoCheck(Node):
+class StereoCheck(TruckNode):
     def __init__(self):
         super().__init__('stereo_check')
         self.declare_parameter('pairs', 20)

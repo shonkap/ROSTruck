@@ -7,13 +7,12 @@ core just receiving clock messages. This node is the only 1 kHz subscriber
 10 ms timer resolution, plenty for 10-20 Hz control loops).
 Sim only - the real truck runs on wall time.
 """
-from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
-from truck_common.ros import run_node
+from truck_common.ros import TruckNode, run_node
 
 
-class ClockRelay(Node):
+class ClockRelay(TruckNode):
     def __init__(self):
         super().__init__('clock_relay')
         self.declare_parameter('rate_hz', 100.0)

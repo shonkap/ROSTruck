@@ -18,17 +18,15 @@ from collections import deque
 import tf2_ros
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import OccupancyGrid
-from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from rclpy.time import Time
 from sensor_msgs.msg import Imu, LaserScan
 
-from truck_bringup.scan_guard import scan_to_points
+from truck_bringup.scan_guard import mid_scan_stamp, scan_to_points
 from truck_bringup.scan_matcher import ScanMapper
-from truck_common.ros import LATCHED, Tf, run_node
+from truck_common.ros import LATCHED, Tf, TruckNode, run_node
 
 
-class LidarMapper(Node):
+class LidarMapper(TruckNode):
     def __init__(self):
         super().__init__('lidar_mapper')
         p = self.declare_parameter
@@ -116,9 +114,11 @@ class LidarMapper(Node):
             self._mount = self._tf.pose2d('base_link', msg.header.frame_id)
             if self._mount is None:
                 return
+            self._tf.stop_listening()
         pts = scan_to_points(msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min,
                              min(msg.range_max, self._max_range), self._mount)
-        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9 + 0.5 * msg.scan_time
+        stamp = mid_scan_stamp(msg)
+        t = stamp.sec + stamp.nanosec * 1e-9
         pts = pts[::max(1, len(pts) // 540)]
         if self._resume_left:
             if self._mapper.resume(pts):
@@ -142,7 +142,7 @@ class LidarMapper(Node):
             return                               # pose goes stale rather than wrong
         x, y, yaw = [float(v) for v in self._mapper.pose]
         tf = TransformStamped()
-        tf.header.stamp = Time(nanoseconds=int(t * 1e9)).to_msg()     # mid-scan
+        tf.header.stamp = stamp
         tf.header.frame_id, tf.child_frame_id = 'map', 'base_link'
         tf.transform.translation.x, tf.transform.translation.y = x, y
         tf.transform.rotation.z, tf.transform.rotation.w = math.sin(yaw / 2), math.cos(yaw / 2)

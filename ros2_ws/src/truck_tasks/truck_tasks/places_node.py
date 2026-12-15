@@ -14,10 +14,9 @@ page lists/draws them. Saved to `file` on every change. Python 3.6.
 import json
 import os
 
-from rclpy.node import Node
 from std_msgs.msg import String
 
-from truck_common.ros import LATCHED, PoseTracker, jmsg, jparse, run_node
+from truck_common.ros import LATCHED, PoseTracker, TruckNode, jmsg, jparse, run_node
 
 
 def normalize(name):
@@ -82,7 +81,7 @@ class PlaceBook(object):
         os.replace(tmp, self.path)
 
 
-class PlacesNode(Node):
+class PlacesNode(TruckNode):
     def __init__(self):
         super().__init__('places')
         self.declare_parameter('file', '~/.ros/places.json')

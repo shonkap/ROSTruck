@@ -3,6 +3,7 @@ import os
 from types import SimpleNamespace as NS
 
 import numpy as np
+from builtin_interfaces.msg import Time
 import pytest
 
 from truck_common.guards import NO_LIMIT, corridor_distances, ramp
@@ -66,7 +67,27 @@ def test_obstacle_memory_needs_repeats_and_forgets():
     m = ObstacleMemory(keep_s=45.0)
     chair, speck = [[1.01, 0.52]], [[2.0, 2.0]]
     m.add(0.0, np.array(chair + speck))
-    for t in (0.2, 0.4):
+    for t in (0.05, 0.10, 0.15):                # a fast camera: many pictures, one short look
+        m.add(t, np.array(speck))
+    for t in (0.4, 0.8):
         m.add(t, np.array(chair))
     assert m.points(40.0).round(3).tolist() == [[1.025, 0.525]]      # out of view, still there
     assert len(m.points(50.0)) == 0
+
+
+def test_live_obstacles_wait_for_the_pose_of_their_scan():
+    """Points must not be placed with an older pose: in a turn that is 10-20 cm off."""
+    from truck_common.clouds import xy_to_cloud
+    from truck_common.guards import LiveObstacles
+
+    class FakeNode(object):
+        def create_subscription(self, *args):
+            pass
+
+    poses = {}
+    live = LiveObstacles(FakeNode(), lambda stamp: poses.get(stamp.sec))
+    wall = np.array([[1.0, 0.0], [1.0, 0.02], [1.0, 0.04]])
+    live._on_points(xy_to_cloud(wall, 'base_link', Time(sec=5)))
+    assert len(live.points(max_age=-1)) == 0            # pose of t = 5 not known yet
+    poses[5] = (2.0, 0.0, 0.0)
+    assert np.allclose(live.points(max_age=-1)[:, 0], 3.0, atol=0.01)

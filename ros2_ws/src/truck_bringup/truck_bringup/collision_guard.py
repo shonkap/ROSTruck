@@ -12,17 +12,16 @@ plane are caught. Publishes safety/stereo/forward_limit and front_distance
 (from the front bumper, see truck_common/guards.py). It only looks forward;
 reversing is covered by the lidar and map guards.
 """
-from rclpy.node import Node
 from sensor_msgs.msg import PointCloud2
 
 from truck_bringup.stereo_pair import Disparity, StereoPair, intrinsics, obstacle_points
 from truck_common.clouds import thin, xy_to_cloud
 from truck_common.guards import GuardPublisher, corridor_distances
 from truck_common.images import image_to_bgr
-from truck_common.ros import run_node
+from truck_common.ros import TruckNode, run_node
 
 
-class CollisionGuard(Node):
+class CollisionGuard(TruckNode):
     def __init__(self):
         super().__init__('collision_guard')
         p = self.declare_parameter
