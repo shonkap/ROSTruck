@@ -244,3 +244,50 @@ def test_camera_coverage_stops_at_walls_and_shrinks_as_it_looks():
             cov.look(gm, (x, 1.0 if x < 2.9 else 2.0, a))
             cov.look(gm, (x, 3.4, a))
     assert cov.unseen(gm, reach) == []
+
+
+def cheapest_cost(cost, start, goal):
+    """Slow but simple: keep improving every cell until nothing changes."""
+    best = np.full(cost.shape, np.inf)
+    best[start] = 0.0
+    while True:
+        p = np.pad(best, 1, mode='constant', constant_values=np.inf)
+        h, w = cost.shape
+        new = best.copy()
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr or dc:
+                    length = 1.414 if dr and dc else 1.0
+                    new = np.minimum(new, p[1 + dr:1 + dr + h, 1 + dc:1 + dc + w] + length * cost)
+        if np.array_equal(new, best):
+            return best[goal]
+        best = new
+
+
+def test_astar_finds_the_cheapest_route():
+    rng = np.random.RandomState(0)
+    found = 0
+    for _ in range(40):
+        cost = rng.choice([1.0, 5.0, 8.0, np.inf], size=(15, 22), p=[0.5, 0.1, 0.1, 0.3])
+        start, goal = (0, 0), (14, 21)
+        cost[start] = cost[goal] = 1.0
+        path = astar(cost, start, goal)
+        want = cheapest_cost(cost, start, goal)
+        if path is None:
+            assert not np.isfinite(want)
+            continue
+        found += 1
+        assert path[0] == start and path[-1] == goal
+        got = 0.0
+        for a, b in zip(path, path[1:]):
+            step = (abs(a[0] - b[0]), abs(a[1] - b[1]))
+            assert max(step) == 1                     # one cell at a time, no jumps
+            got += (1.414 if step == (1, 1) else 1.0) * cost[b]
+        assert abs(got - want) < 1e-6
+    assert found > 10
+
+
+def test_dilate_stops_at_the_map_edge():
+    m = np.zeros((6, 8), bool)
+    m[0, 0] = True
+    assert sorted(zip(*[i.tolist() for i in np.nonzero(dilate(m, 1.0))])) == [(0, 0), (0, 1), (1, 0)]

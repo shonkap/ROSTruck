@@ -1,4 +1,4 @@
-"""Grid planning for a car-like truck. ROS-free, numpy only, Python 3.6.
+"""Grid planning for a car-like truck. ROS-free, Python 3.6.
 
 Conventions: the grid is a nav_msgs/OccupancyGrid laid out as a numpy array
 grid[row, col] with row 0 at the map origin (bottom), values -1 unknown,
@@ -8,6 +8,7 @@ map's origin yaw is assumed 0 (RTAB-Map publishes it that way).
 import heapq
 import math
 
+import cv2
 import numpy as np
 
 from truck_common.maps import FREE_MAX, OCCUPIED_MIN, UNKNOWN  # noqa: F401 (re-exported)
@@ -84,16 +85,11 @@ def _disk(radius_cells):
 
 
 def dilate(mask, radius_cells):
-    """Binary dilation with a disk (no scipy on the Jetson)."""
+    """Grow the True cells of a mask by radius_cells in every direction."""
     if radius_cells <= 0:
         return mask.copy()
-    k = _disk(radius_cells)
-    r = k.shape[0] // 2
-    padded = np.pad(mask, r, mode='constant')
-    out = np.zeros_like(mask)
-    for dy, dx in zip(*np.nonzero(k)):
-        out |= padded[dy:dy + mask.shape[0], dx:dx + mask.shape[1]]
-    return out
+    disk = _disk(radius_cells).astype(np.uint8)
+    return cv2.dilate(mask.astype(np.uint8), disk, borderType=cv2.BORDER_CONSTANT, borderValue=0) > 0
 
 
 def cost_map(gm, robot_radius, unknown_cost=8.0, soft_margin=0.15):
@@ -113,42 +109,63 @@ def cost_map(gm, robot_radius, unknown_cost=8.0, soft_margin=0.15):
 
 
 def astar(cost, start, goal):
-    """8-connected A* on a cost grid. start/goal = (row, col). Returns [(r, c)] or None."""
+    """Cheapest route on a cost grid, moving in 8 directions (A* search).
+    start/goal = (row, col). Returns [(row, col), ...] or None.
+
+    Written for speed: the navigator can't steer while this runs, and the truck
+    stops after 0.5 s without commands. So the grid becomes one flat Python list
+    (reading single numpy cells is slow), with a blocked border around it, so
+    that stepping off the map needs no check of its own.
+    """
     h, w = cost.shape
     if not (0 <= goal[0] < h and 0 <= goal[1] < w) or not np.isfinite(cost[goal]):
         return None
     if not (0 <= start[0] < h and 0 <= start[1] < w):
         return None
-    moves = [(-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
-             (-1, -1, 1.414), (-1, 1, 1.414), (1, -1, 1.414), (1, 1, 1.414)]
-    g = {start: 0.0}
-    parent = {start: None}
-    heur = lambda p: math.hypot(p[0] - goal[0], p[1] - goal[1])  # noqa: E731
-    openq = [(heur(start), start)]
-    closed = set()
-    while openq:
-        _, cur = heapq.heappop(openq)
-        if cur in closed:
+
+    inf = math.inf
+    row_len = w + 2                                  # + the border
+    cells = np.pad(cost, 1, mode='constant', constant_values=inf).ravel().tolist()
+
+    def to_index(cell):
+        return (cell[0] + 1) * row_len + cell[1] + 1
+
+    def to_cell(i):
+        return i // row_len - 1, i % row_len - 1
+
+    def distance_left(i):                            # straight line, ignoring walls
+        r, c = to_cell(i)
+        return math.hypot(r - goal[0], c - goal[1])
+
+    moves = [(-row_len, 1.0), (row_len, 1.0), (-1, 1.0), (1, 1.0),
+             (-row_len - 1, 1.414), (-row_len + 1, 1.414),
+             (row_len - 1, 1.414), (row_len + 1, 1.414)]
+    first, last = to_index(start), to_index(goal)
+    best = [inf] * len(cells)                        # cheapest way found to each cell
+    best[first] = 0.0
+    came_from = [None] * len(cells)
+    done = [False] * len(cells)
+    queue = [(distance_left(first), first)]          # most promising cell first
+    while queue:
+        cur = heapq.heappop(queue)[1]
+        if done[cur]:
             continue
-        if cur == goal:
+        if cur == last:
             path = []
             while cur is not None:
-                path.append(cur)
-                cur = parent[cur]
+                path.append(to_cell(cur))
+                cur = came_from[cur]
             return path[::-1]
-        closed.add(cur)
-        for dr, dc, step in moves:
-            nxt = (cur[0] + dr, cur[1] + dc)
-            if not (0 <= nxt[0] < h and 0 <= nxt[1] < w) or nxt in closed:
+        done[cur] = True
+        for offset, length in moves:
+            nxt = cur + offset
+            if cells[nxt] == inf or done[nxt]:
                 continue
-            c = cost[nxt]
-            if not np.isfinite(c):
-                continue
-            ng = g[cur] + step * c
-            if ng < g.get(nxt, math.inf):
-                g[nxt] = ng
-                parent[nxt] = cur
-                heapq.heappush(openq, (ng + heur(nxt), nxt))
+            total = best[cur] + length * cells[nxt]
+            if total < best[nxt]:
+                best[nxt] = total
+                came_from[nxt] = cur
+                heapq.heappush(queue, (total + distance_left(nxt), nxt))
     return None
 
 
