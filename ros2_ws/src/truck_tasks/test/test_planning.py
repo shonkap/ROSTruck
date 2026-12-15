@@ -5,7 +5,8 @@ import pytest
 
 from truck_tasks.planning import (GridMap, astar, cost_map, dilate, frontiers, plan,
                                   pure_pursuit, reachable_free, approach_point, mark_driven,
-                                  heading_error, ThreePointTurn, speed_for_curvature)
+                                  heading_error, ThreePointTurn, speed_for_curvature,
+                                  CameraCoverage, crop_known)
 
 
 def room(w=60, h=40, res=0.1, unknown_right=False):
@@ -215,3 +216,31 @@ def test_plan_goes_around_a_live_obstacle_and_path_blocked_sees_it():
     assert around is not None and not path_blocked(around, cat, 0.2, horizon=3.0)
     assert max(abs(y - 1.0) for _, y in around) > 0.25          # it actually detours
     assert room.grid.max() == 0                                  # the map itself is untouched
+
+
+def test_crop_keeps_world_coordinates_and_rejects_goals_far_outside():
+    g = np.full((480, 480), -1, np.int16)
+    g[200:280, 200:300] = 0
+    gm = GridMap(g.ravel().tolist(), 480, 480, 0.05, -12.0, -12.0)
+    c = crop_known(gm)
+    assert (c.h, c.w) == (80 + 40, 100 + 40)
+    assert c.grid[c.to_cell(-1.9, -1.9)] == 0 and c.grid[c.to_cell(-2.1, -1.9)] == -1
+    assert plan(c, (0.0, 0.0), (9.0, 9.0), 0.2) is None
+    assert plan(c, (0.0, 0.0), (2.0, 1.0), 0.2)
+
+
+def test_camera_coverage_stops_at_walls_and_shrinks_as_it_looks():
+    gm = room()
+    reach = reachable_free(gm, (1.0, 1.0), 0.2)
+    cov = CameraCoverage()
+    before = sum(u[2] for u in cov.unseen(gm, reach))
+    cov.look(gm, (1.0, 1.0, 0.0))                 # looks at the divider at x = 3
+    after = cov.unseen(gm, reach)
+    assert sum(u[2] for u in after) < before
+    assert not any(x >= 31 for x, _ in cov.seen)
+    assert any(u[0] > 4.0 for u in after)         # the other half is still unseen
+    for x in np.arange(0.5, 5.9, 0.5):
+        for a in np.arange(-3.0, 3.1, 0.5):
+            cov.look(gm, (x, 1.0 if x < 2.9 else 2.0, a))
+            cov.look(gm, (x, 3.4, a))
+    assert cov.unseen(gm, reach) == []

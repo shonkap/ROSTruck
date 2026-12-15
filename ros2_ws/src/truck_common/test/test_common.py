@@ -58,3 +58,15 @@ def test_solid_objects_drops_only_few_mm_specks():
     specks = np.array([[3.0, 3.0], [0.5, 0.5]])                                 # lone returns
     kept = solid_objects(np.vstack([pen, cat, specks]))
     assert len(kept) == len(pen) + len(cat)
+
+
+def test_obstacle_memory_needs_repeats_and_forgets():
+    import numpy as np
+    from truck_common.guards import ObstacleMemory
+    m = ObstacleMemory(keep_s=45.0)
+    chair, speck = [[1.01, 0.52]], [[2.0, 2.0]]
+    m.add(0.0, np.array(chair + speck))
+    for t in (0.2, 0.4):
+        m.add(t, np.array(chair))
+    assert m.points(40.0).round(3).tolist() == [[1.025, 0.525]]      # out of view, still there
+    assert len(m.points(50.0)) == 0

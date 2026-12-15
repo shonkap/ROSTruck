@@ -38,7 +38,8 @@ def _setup(context, *args, **kwargs):
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('fc_bridge'), 'launch', 'fc_bridge.launch.py')),
-            launch_arguments={'connection': LaunchConfiguration('fc')}.items(),
+            launch_arguments={'connection': LaunchConfiguration('fc'),
+                              'vision_pose': LaunchConfiguration('indoor')}.items(),
             condition=IfCondition(PythonExpression(["'", LaunchConfiguration('fc'), "' != 'none'"]))),
         Node(
             package='truck_bringup', executable='stereo_camera_node', name='stereo_camera_node',
@@ -99,6 +100,9 @@ def generate_launch_description():
                               description='RPLidar A1 on lidar_port (+ fused into SLAM)'),
         DeclareLaunchArgument('lidar_map', default_value='false',
                               description='simple lidar-only live map (no loop closure); off with slam:=true'),
+        DeclareLaunchArgument('indoor', default_value='false',
+                              description='no GPS: feed the map pose to the FC (needs lidar_map or slam, and '
+                                          'fc_set_params.py --profile indoor on the FC)'),
         DeclareLaunchArgument('lidar_port', default_value='/dev/rplidar'),
         DeclareLaunchArgument('odom', default_value='auto',
                               description="SLAM odometry: 'auto' (lidar if present), 'stereo' or 'lidar'"),

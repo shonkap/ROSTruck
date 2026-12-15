@@ -124,6 +124,7 @@
       <textarea id="req" placeholder="e.g. Map the living room, then park by the couch"></textarea>
       <div class="row" style="margin-top:8px"><button id="send">Send request</button>
         <span class="muted" id="plannerhint"></span></div>
+      <div id="mission"></div>
       <div id="reports"></div>
     </section>
     <section>
@@ -387,11 +388,16 @@
     (tk.history || []).slice(0, 8).forEach((t) => { html += taskLine(t, false); });
     $('tasklist').innerHTML = html || '<div class="muted">nothing yet</div>';
     const planners = Object.entries(tk.modules || {}).filter(([, h]) => h.includes('request')).map(([n]) => n);
-    $('plannerhint').textContent = planners.length ? 'planner: ' + planners.join(', ') : 'no planner module running yet (requests are queued on tasks/requests)';
+    const ms = state.mission || {};
+    $('plannerhint').textContent = ms.planner_online ? 'LLM connected (' + (ms.links || []).join(', ') + ')' : planners.length ? 'planner: ' + planners.join(', ') : 'no planner module running yet (requests are queued on tasks/requests)';
+    const live = ['running', 'asking', 'going_home'].includes(ms.state);
+    $('mission').innerHTML = !ms.state || ms.state === 'idle' ? (ms.message ? `<div class="muted">${esc(ms.message)}</div>` : '') :
+      `<div class="report"><b>Mission: ${esc(ms.goal)}</b> <span class="muted">${esc(ms.state)}</span>\n` +
+      (ms.steps || []).map((s, i) => `${i < ms.index ? '✓' : i === ms.index && live ? '▶' : '·'} ${esc(stepText(s))}`).join('\n') +
+      `\n<span class="muted">${esc(ms.message)}</span>` + (live ? '\n<button id="mcancel" class="stop">Cancel mission</button>' : '') + '</div>';
     $('reports').innerHTML = (state.reports || []).slice(0, 5).map((r, i) => {
       const tasks = r.tasks || [];
-      const list = tasks.map((t) => t.type === 'goto' ? `goto ${(t.waypoints || []).map((p) => '(' + p.map((v) => v.toFixed(1)).join(', ') + ')').join(' → ')}`
-                                   : t.type === 'map_room' ? `map_room (${t.max_minutes} min)` : esc(t.type)).join('; ');
+      const list = tasks.map((t) => esc(stepText(t))).join('; ');
       const run = tasks.length && !r.submitted && !approved.has(r.request_id + ':' + r.received)
         ? `<button data-run="${i}">Run these tasks</button>` : (r.submitted || approved.has(r.request_id + ':' + r.received) ? '<span class="muted">queued</span>' : '');
       return `<div class="report"><b>${esc(r.title || 'Report')}</b> <span class="muted">${esc(r.received)} · ${esc(r.planner || '')}</span>\n${esc(r.text)}` +
@@ -418,11 +424,19 @@
     draw();
   }
   const approved = new Set();
+  function stepText(t) {
+    if (t.type === 'goto') return 'goto ' + (t.waypoints || []).map((p) => typeof p === 'string' ? p : '(' + p.map((v) => v.toFixed(1)).join(', ') + ')').join(' → ');
+    if (t.type === 'find_object') return `find "${t.label}" (${t.max_minutes} min)`;
+    if (t.type === 'map_room') return `map_room (${t.max_minutes} min)`;
+    return String(t.type);
+  }
+  $('mission').addEventListener('click', (e) => { if (e.target.id === 'mcancel') post('/api/mission', { cancel: true }); });
   $('reports').addEventListener('click', async (e) => {
     const i = e.target.dataset.run; if (i == null) return;
     const r = (state.reports || [])[Number(i)]; if (!r) return;
     approved.add(r.request_id + ':' + r.received);
-    for (const t of r.tasks) await post('/api/task', Object.assign({}, t, { source: 'llm (approved)' }));
+    if (r.mission) await post('/api/mission', { id: 'r' + r.request_id + '-' + Date.now(), goal: r.request, steps: r.tasks });
+    else for (const t of r.tasks) await post('/api/task', Object.assign({}, t, { source: 'llm (approved)' }));
     render();
   });
   $('tasklist').addEventListener('click', (e) => { const id = e.target.dataset.cancel; if (id) post('/api/cancel', { id: Number(id) }); });

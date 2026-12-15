@@ -33,6 +33,8 @@ def generate_launch_description():
                               description='LLM planner plugin (PC only: needs the anthropic SDK)'),
         Node(package='truck_tasks', executable='task_manager', name='task_manager',
              output='screen', parameters=[sim], respawn=True, respawn_delay=2.0),
+        Node(package='truck_tasks', executable='mission', name='mission', output='screen',
+             parameters=[sim], respawn=True, respawn_delay=2.0),
         Node(package='truck_tasks', executable='navigator', name='navigator',
              output='screen', parameters=[sim], respawn=True, respawn_delay=2.0),
         Node(package='truck_tasks', executable='map_guard', name='map_guard', output='screen',

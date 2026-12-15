@@ -562,13 +562,15 @@ class MavlinkBridgeNode(Node):
             self._vision_stale += 1
             return
         stamp = Time.from_msg(t.header.stamp)
-        if self._tf.age(t) > g('vision_max_age_s'):
+        age = self._tf.age(t)
+        if age > g('vision_max_age_s'):
             self._vision_stale += 1      # SLAM/VO lost: send nothing, the EKF times out ExtNav
             return
         tr, q = t.transform.translation, t.transform.rotation
         roll, pitch, yaw = rpy_from_quat(q)
         v = self._vision.update(stamp.nanoseconds * 1e-9, tr.x, tr.y, tr.z, roll, pitch, yaw,
                                 g('vision_pos_std'), g('vision_yaw_std'))
+        v = self._vision.predict(v, age)
         usec = int(time.time() * 1e6)
         try:
             # EKF origin: required for position modes when there is no GPS.

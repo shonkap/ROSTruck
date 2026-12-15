@@ -41,3 +41,29 @@ def test_covariance_diagonal():
     assert c[0] == c[6] == c[11] == pytest.approx(0.01)
     assert c[15] == c[18] == c[20] == pytest.approx(0.04)
     assert c[1] == 0.0
+
+
+def test_predict_carries_a_slow_lidar_pose_along_a_curve():
+    # 5 Hz poses of a truck at 0.4 m/s turning at 0.5 rad/s (ENU, left = CCW)
+    def truth(t):
+        return 0.8 * math.sin(0.5 * t), 0.8 * (1 - math.cos(0.5 * t)), 0.5 * t
+    f = VisionFeed()
+    for i in range(21):
+        x, y, yaw = truth(0.2 * i)
+        out = f.update(0.2 * i, x, y, 0, 0, 0, yaw)
+    for age in (0.1, 0.3):
+        p = f.predict(out, age)
+        x, y, yaw = truth(4.0 + age)
+        n, e, _, _, _, yw = enu_to_ned_pose(x, y, 0, 0, 0, yaw)
+        assert math.hypot(p['n'] - n, p['e'] - e) < 0.02
+        assert abs(p['yaw'] - yw) < 0.02
+    assert f.predict(out, 5.0)['yaw'] == pytest.approx(f.predict(out, f.MAX_PREDICT_S)['yaw'])
+
+
+def test_predict_stands_still_after_a_jump():
+    f = VisionFeed()
+    f.update(0.0, 0, 0, 0, 0, 0, 0)
+    f.update(0.2, 0.1, 0, 0, 0, 0, 0.05)
+    out = f.update(0.4, 3.0, 0, 0, 0, 0, 1.5)
+    p = f.predict(out, 0.3)
+    assert (p['n'], p['e'], p['yaw']) == (out['n'], out['e'], out['yaw'])

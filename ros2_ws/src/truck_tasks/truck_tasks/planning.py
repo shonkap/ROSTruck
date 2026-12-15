@@ -30,6 +30,53 @@ class GridMap(object):
         return 0 <= r < self.h and 0 <= c < self.w
 
 
+def crop_known(gm, margin=1.0):
+    """The part of the map that has been seen, plus `margin` m. The lidar mapper's
+    grid is 24 x 24 m whatever the room: planning over all of it takes seconds."""
+    rows, cols = np.nonzero(gm.grid != UNKNOWN)
+    if len(rows) == 0:
+        return gm
+    m = int(math.ceil(margin / gm.res))
+    r0, r1 = max(0, rows.min() - m), min(gm.h, rows.max() + 1 + m)
+    c0, c1 = max(0, cols.min() - m), min(gm.w, cols.max() + 1 + m)
+    out = object.__new__(GridMap)
+    out.grid = gm.grid[r0:r1, c0:c1]
+    out.h, out.w, out.res = int(r1 - r0), int(c1 - c0), gm.res
+    out.x0, out.y0 = gm.x0 + c0 * gm.res, gm.y0 + r0 * gm.res
+    return out
+
+
+class CameraCoverage(object):
+    """Which floor the front camera has looked at. The lidar maps a room from the
+    doorway; finding an object in it still takes looking around."""
+
+    def __init__(self, max_range=2.5, half_fov=0.5, cell=0.1):
+        self._range, self._half, self._cell = max_range, half_fov, cell
+        self.seen = set()
+
+    def look(self, gm, pose):
+        for a in np.linspace(pose[2] - self._half, pose[2] + self._half, 41):
+            dx, dy = math.cos(a), math.sin(a)
+            for d in np.arange(0.0, self._range, 0.5 * gm.res):
+                x, y = pose[0] + d * dx, pose[1] + d * dy
+                r, c = gm.to_cell(x, y)
+                if not gm.inside(r, c) or gm.grid[r, c] >= OCCUPIED_MIN:
+                    break                    # can't see through walls
+                self.seen.add((int(math.floor(x / self._cell)), int(math.floor(y / self._cell))))
+
+    def unseen(self, gm, reach, block=0.6, min_share=0.3):
+        """Reachable places not looked at yet: [(x, y, size)], size in map cells."""
+        free = reach & (gm.grid >= 0) & (gm.grid < FREE_MAX)
+        blocks = {}
+        for r, c in zip(*np.nonzero(free)):
+            x, y = gm.to_world(r, c)
+            if (int(math.floor(x / self._cell)), int(math.floor(y / self._cell))) not in self.seen:
+                blocks.setdefault((int(math.floor(x / block)), int(math.floor(y / block))), []).append((x, y))
+        need = min_share * (block / gm.res) ** 2
+        return [(sum(p[0] for p in ps) / len(ps), sum(p[1] for p in ps) / len(ps), len(ps))
+                for ps in blocks.values() if len(ps) >= need]
+
+
 def _disk(radius_cells):
     r = int(math.ceil(radius_cells))
     yy, xx = np.mgrid[-r:r + 1, -r:r + 1]

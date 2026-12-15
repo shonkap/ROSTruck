@@ -20,11 +20,12 @@ from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
 from sensor_msgs.msg import Imu, LaserScan
 
 from truck_bringup.scan_guard import scan_to_points
 from truck_bringup.scan_matcher import ScanMapper
-from truck_common.ros import LATCHED, Tf, run_node, yaw_from_quat
+from truck_common.ros import LATCHED, Tf, run_node
 
 
 class LidarMapper(Node):
@@ -42,7 +43,7 @@ class LidarMapper(Node):
         self._tf = Tf(self)
         self._mount = None
         self._br = tf2_ros.TransformBroadcaster(self)
-        self._yaws = deque(maxlen=40)            # (time, gyro-stabilised yaw)
+        self._yaws = deque(maxlen=40)            # (time, gyro turn so far)
         self._last_yaw = None
         self._published = -1
         self._saved = 0
@@ -87,7 +88,17 @@ class LidarMapper(Node):
             self.get_logger().error('cannot save the map: {}'.format(exc))
 
     def _on_imu(self, msg):
-        self._yaws.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, yaw_from_quat(msg.orientation)))
+        # The turn RATE, summed up. Not the FC's heading: that one jumps when its
+        # EKF re-aligns, e.g. by 90 deg the moment it starts to use our own pose.
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        t0, yaw = self._yaws[-1] if self._yaws else (t, 0.0)
+        if not 0.0 <= t - t0 < 0.5:
+            self._yaws.clear()
+            self._last_yaw = None
+            yaw = 0.0
+        else:
+            yaw += msg.angular_velocity.z * (t - t0)
+        self._yaws.append((t, yaw))
 
     def _turned(self, t):
         """Gyro turn since the previous scan (0 without IMU data near t)."""
@@ -98,7 +109,7 @@ class LidarMapper(Node):
             self._last_yaw = None
             return 0.0
         last, self._last_yaw = self._last_yaw, yaw
-        return 0.0 if last is None else (yaw - last + math.pi) % (2 * math.pi) - math.pi
+        return 0.0 if last is None else yaw - last
 
     def _on_scan(self, msg):
         if self._mount is None:
@@ -131,7 +142,7 @@ class LidarMapper(Node):
             return                               # pose goes stale rather than wrong
         x, y, yaw = [float(v) for v in self._mapper.pose]
         tf = TransformStamped()
-        tf.header.stamp = msg.header.stamp
+        tf.header.stamp = Time(nanoseconds=int(t * 1e9)).to_msg()     # mid-scan
         tf.header.frame_id, tf.child_frame_id = 'map', 'base_link'
         tf.transform.translation.x, tf.transform.translation.y = x, y
         tf.transform.rotation.z, tf.transform.rotation.w = math.sin(yaw / 2), math.cos(yaw / 2)

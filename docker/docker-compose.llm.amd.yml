@@ -1,0 +1,10 @@
+# AMD GPU (ROCm). Added by scripts/llm.sh when /dev/kfd exists; needs a native Docker Engine.
+services:
+  ollama:
+    image: ollama/ollama:rocm
+    ports: ["127.0.0.1:11434:11434"]
+    devices: ["/dev/kfd", "/dev/dri"]
+  agent:
+    network_mode: host
+    environment:
+      OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434}

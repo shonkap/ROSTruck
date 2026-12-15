@@ -14,6 +14,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -27,6 +28,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'connection', default_value='/dev/fc0',
             description='pymavlink connection string: serial device or udpin:HOST:PORT.'),
+        DeclareLaunchArgument(
+            'vision_pose', default_value='false',
+            description='Feed the map pose to the FC, so GUIDED works without GPS.'),
         Node(
             package='fc_bridge',
             executable='mavlink_bridge_node',
@@ -34,7 +38,8 @@ def generate_launch_description():
             output='screen',
             parameters=[
                 LaunchConfiguration('config'),
-                {'connection': LaunchConfiguration('connection')},
+                {'connection': LaunchConfiguration('connection'),
+                 'vision_pose': ParameterValue(LaunchConfiguration('vision_pose'), value_type=bool)},
             ],
             respawn=True,
             respawn_delay=2.0,

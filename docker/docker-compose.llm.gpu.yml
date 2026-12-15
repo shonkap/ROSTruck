@@ -1,0 +1,13 @@
+# NVIDIA GPU. Added by scripts/llm.sh when a native Docker Engine can use it
+# (Docker Desktop on Linux can't). See scripts/install-docker-gpu.sh.
+services:
+  ollama:
+    ports: ["127.0.0.1:11434:11434"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+  agent:
+    network_mode: host         # also reaches a simulator on this PC's localhost
+    environment:
+      OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434}

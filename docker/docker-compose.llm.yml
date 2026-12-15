@@ -1,0 +1,29 @@
+# Local LLM that plans missions for the truck. Runs on the PC, start it with
+#   ./scripts/llm.sh start
+# Nothing leaves the PC except the plans sent to the truck (and the one-time model download).
+name: rctruck-llm
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+  agent:
+    image: python:3.12-slim
+    restart: unless-stopped
+    init: true
+    depends_on: [ollama]
+    volumes:
+      - ../planner:/app:ro
+    working_dir: /app
+    command: python3 -B agent.py
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      LINKS: ${LINKS:-wifi=http://172.16.0.17:8080}     # tried in this order, see planner/links.py
+      LLM_MODEL: ${LLM_MODEL:-qwen3-vl:8b-instruct}
+      LLM_THREADS: ${LLM_THREADS:-}                     # CPU only: the physical cores are faster than all threads
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      LABELS: ${LABELS:-}                               # what the truck's detector knows, comma-separated
+      AUTO_RUN: ${AUTO_RUN:-false}                      # true = start missions without the button
+volumes:
+  ollama-models:

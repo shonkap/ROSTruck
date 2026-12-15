@@ -113,6 +113,28 @@ def to_world(points, pose):
     return np.c_[pose[0] + c * points[:, 0] - s * points[:, 1], pose[1] + s * points[:, 0] + c * points[:, 1]]
 
 
+class ObstacleMemory(object):
+    """Remembers where the cameras saw obstacles after they leave the view. ROS-free.
+
+    Low furniture is under the lidar's plane, so a lidar-only map never shows it:
+    without this the truck backs off from it and plans straight back into it.
+    Forgotten after keep_s, as it may have been a person."""
+
+    def __init__(self, keep_s=45.0, cell=0.05, min_frames=3):
+        self._keep, self._cell, self._min = keep_s, cell, min_frames
+        self._cells = {}          # (ix, iy) -> [frames seen, last time]
+
+    def add(self, t, pts):
+        for c in set(map(tuple, np.floor(np.asarray(pts) / self._cell).astype(int).tolist())):
+            e = self._cells.setdefault(c, [0, t])
+            e[0], e[1] = e[0] + 1, t
+
+    def points(self, t):
+        self._cells = {c: e for c, e in self._cells.items() if t - e[1] <= self._keep}
+        good = [c for c, e in self._cells.items() if e[0] >= self._min]
+        return (np.array(good, float) + 0.5) * self._cell if good else np.zeros((0, 2))
+
+
 class LiveObstacles(object):
     """What the lidar and stereo guards saw in the last `memory` seconds, in
     the map frame - for planning around things that aren't in the SLAM map
@@ -122,13 +144,15 @@ class LiveObstacles(object):
     stop guards still react to anything close."""
 
     def __init__(self, node, pose_fn, memory=3.0, max_range=2.5, min_range=0.3, sources=('lidar', 'stereo')):
+        self._low = ObstacleMemory()
         self._pose_fn, self._memory, self._range, self._min = pose_fn, memory, max_range, min_range
         self._seen = []           # (time, Nx2 map points)
         self._cache = (-1e9, np.zeros((0, 2)))
         for s in sources:
-            node.create_subscription(PointCloud2, topic(s, 'points'), self._on_points, 10)
+            node.create_subscription(PointCloud2, topic(s, 'points'),
+                                     lambda m, s=s: self._on_points(m, s), 10)
 
-    def _on_points(self, msg):
+    def _on_points(self, msg, source='lidar'):
         pose = self._pose_fn()
         if pose is None:
             return
@@ -138,7 +162,10 @@ class LiveObstacles(object):
             pts = pts[(r <= self._range) & (r >= self._min)]
         now = time.time()
         self._seen = [(t, p) for t, p in self._seen if now - t <= self._memory]
-        self._seen.append((now, to_world(pts, pose)))
+        pts = to_world(pts, pose)
+        self._seen.append((now, pts))
+        if source == 'stereo' and len(pts):
+            self._low.add(now, pts)
 
     def points(self, max_age=0.5):
         """Recent obstacle points (map frame). Recomputed at most every max_age s:
@@ -148,5 +175,5 @@ class LiveObstacles(object):
             fresh = [p for t, p in self._seen if now - t <= self._memory and len(p)]
             # merge repeated hits first (1 cm), then drop few-mm specks
             pts = solid_objects(thin(np.vstack(fresh), cell=0.01)) if fresh else np.zeros((0, 2))
-            self._cache = (now, pts)
+            self._cache = (now, np.vstack([pts, self._low.points(now)]))
         return self._cache[1]

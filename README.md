@@ -481,6 +481,41 @@ ros2 topic echo /tasks/status
 curl -X POST localhost:8080/api/task -d '{"type": "goto", "waypoints": [[1.0, 0.5]]}'
 ```
 
+## Missions with a local LLM
+
+Type a request into *Ask the planner* ("find the red bin"). An LLM in a container
+on the PC, which also sees the truck's camera picture, splits it into steps; *Run
+these tasks* uploads the whole list. The truck then drives on its own, so it may
+leave WiFi range, and comes back to where the mission started.
+
+```bash
+./scripts/install-docker-gpu.sh     # once, for the GPU (Docker Desktop can't use it)
+./scripts/llm.sh start              # or: start sim | stop | logs | status
+LLM_MODEL=qwen3-vl:30b ./scripts/llm.sh start      # bigger model, for a 32 GB card
+```
+
+Run it on one PC at a time; NVIDIA and AMD (ROCm) cards are detected. The truck's
+steps are `goto`, `find_object` (explore until the detector sees that label, then
+park next to it) and `map_room`. If a step fails (`truck_tasks/mission.py`):
+
+| LLM | the truck |
+|---|---|
+| answers | does the new steps instead (at most 3 questions per mission) |
+| no check-in for 10 s, or no answer in 120 s | drives home |
+| and home can't be reached either | stops and reports STRANDED |
+
+Stop, *Cancel mission* and the watchdog end a mission at once.
+
+**Links.** `LINKS="wifi=http://172.16.0.17:8080 name=address ..."` is tried in
+order, falling back to the next and returning when a better one is back. Only HTTP
+exists so far. For a LoRa module: a `Link` class in `planner/links.py`, and a node
+on the truck relaying the same JSON to the `tasks/mission`, `tasks/planner` and
+`tasks/reports` topics.
+
+**Indoors without GPS on the truck:** `lidar_map:=true indoor:=true` feeds the
+lidar mapper's position to the FC, which needs `fc_set_params.py --profile indoor`.
+Test in the sim: `scripts/sim_mission_test.py`.
+
 ## More from the web page
 
 - **Places** - *Save truck position* or *Save a spot on the map…* and give it a

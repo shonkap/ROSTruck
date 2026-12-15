@@ -3,6 +3,7 @@
 
     python3 scripts/sim_smoke_test.py                 # GPS sim
     python3 scripts/sim_smoke_test.py --indoor        # no GPS: FC navigates on SLAM
+    python3 scripts/sim_smoke_test.py --indoor --lidar-map     # what the truck runs
     python3 scripts/sim_smoke_test.py --keep          # leave the sim running afterwards
 
 Launches the full stack headless, plays pilot (GUIDED + arm), then through
@@ -19,6 +20,8 @@ from simtest import SimTest, arm, run_task, state, stop_sim
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--indoor', action='store_true')
+    ap.add_argument('--lidar-map', action='store_true',
+                    help='lidar-only mapper instead of RTAB-Map, as on the truck')
     ap.add_argument('--keep', action='store_true')
     ap.add_argument('--map-minutes', type=float, default=7.0)
     ap.add_argument('--min-area', type=float, default=24.0, help='m^2 that must get mapped (room = 30)')
@@ -26,7 +29,7 @@ def main():
 
     t = SimTest('SMOKE TEST', '/tmp/smoke_launch.log')
     try:
-        t.launch(args.indoor)
+        t.launch(args.indoor, ['lidar_map:=true'] if args.lidar_map else [])
         if not t.check('GUIDED + armed', arm()):
             return t.summary()
         h = run_task({'type': 'map_room', 'max_minutes': args.map_minutes}, args.map_minutes * 60 + 120)

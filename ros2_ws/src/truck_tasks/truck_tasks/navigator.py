@@ -310,7 +310,6 @@ class Navigator(Node):
         too close to something (stereo can't see closer than ~0.3 m), so back
         away slowly - that normally brings tracking back."""
         now = self._now()
-        self._best_time = now
         if self._lost_since is None:
             self._lost_since = now
             self.get_logger().warn('localization lost (no fresh map->base_link pose)')
@@ -318,6 +317,10 @@ class Navigator(Node):
             self._stop('localization lost for {:.0f} s - check the cameras / SLAM'.format(
                 now - self._lost_since))
             return
+        if now - self._lost_since > 2.0:
+            # Only a real loss pauses the stuck timer. Brief gaps that kept resetting it
+            # once let the truck retry an unreachable goal forever.
+            self._best_time = now
         cmd = Twist()
         if now - self._lost_since > 2.0 and now - self._last_lost_backup < 3.0:
             cmd.linear.x = -0.15

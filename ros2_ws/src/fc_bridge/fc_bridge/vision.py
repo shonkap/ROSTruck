@@ -28,17 +28,31 @@ class VisionFeed(object):
     * velocity by finite difference (smoothed), NED world frame
     * reset_counter bumps when SLAM jumps (loop closure / relocalisation), so
       the EKF re-anchors instead of believing the truck teleported
+    * lidar poses come at ~5 Hz and up to ~0.3 s late, the FC is fed at 15 Hz:
+      predict() carries the last pose forward with its velocity and turn rate
     * covariance grows when tracking quality drops (caller passes it)
     """
 
     JUMP_M = 0.25          # position jump that counts as a SLAM reset
     JUMP_RAD = 0.35
     VEL_ALPHA = 0.5        # low-pass on finite-difference velocity
+    MAX_PREDICT_S = 0.4    # never carry a pose further than this
 
     def __init__(self):
         self.reset_counter = 0
         self._last = None      # (t, n, e, d, yaw)
         self._vel = (0.0, 0.0, 0.0)
+        self._yaw_rate = 0.0   # rad/s, NED
+
+    def predict(self, v, age):
+        """The update() result `v`, carried forward by `age` seconds."""
+        age = min(max(age, 0.0), self.MAX_PREDICT_S)
+        # the velocity turns with the truck: use its direction halfway
+        a = 0.5 * self._yaw_rate * age
+        c, s = math.cos(a), math.sin(a)
+        vn, ve = c * v['vn'] - s * v['ve'], s * v['vn'] + c * v['ve']
+        return dict(v, n=v['n'] + vn * age, e=v['e'] + ve * age,
+                    yaw=wrap_pi(v['yaw'] + self._yaw_rate * age))
 
     def update(self, t, x, y, z, roll, pitch, yaw, pos_std=0.05, yaw_std=0.05):
         """t seconds; ENU pose. Returns dict with ned position/attitude, velocity,
@@ -47,14 +61,17 @@ class VisionFeed(object):
         if self._last is not None:
             dt = t - self._last[0]
             dn, de, dd = n - self._last[1], e - self._last[2], d - self._last[3]
-            dyaw = abs(wrap_pi(yw - self._last[4]))
+            turn = wrap_pi(yw - self._last[4])
+            dyaw = abs(turn)
             if math.hypot(dn, de) > self.JUMP_M + 2.0 * max(dt, 0.0) or dyaw > self.JUMP_RAD + 3.0 * max(dt, 0.0):
                 self.reset_counter = (self.reset_counter + 1) % 256
                 self._vel = (0.0, 0.0, 0.0)
+                self._yaw_rate = 0.0
             elif dt > 1e-3:
                 a = self.VEL_ALPHA
                 self._vel = tuple(a * (v_new / dt) + (1.0 - a) * v_old
                                   for v_new, v_old in zip((dn, de, dd), self._vel))
+                self._yaw_rate = a * (turn / dt) + (1.0 - a) * self._yaw_rate
         self._last = (t, n, e, d, yw)
         pv, av = pos_std ** 2, yaw_std ** 2
         # upper-triangular 6x6 (x, y, z, roll, pitch, yaw), row-major: 21 values

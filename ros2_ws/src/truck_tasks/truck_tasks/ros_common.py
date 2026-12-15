@@ -22,11 +22,11 @@ from nav_msgs.msg import OccupancyGrid
 from std_msgs.msg import String
 
 from truck_common.ros import LATCHED, jmsg, jparse
-from truck_tasks.planning import GridMap
+from truck_tasks.planning import GridMap, crop_known
 
 
 class MapCache(object):
-    """Latest /map as a GridMap (and the raw message)."""
+    """Latest /map as a GridMap, cropped to what is known (and the raw message)."""
 
     def __init__(self, node, topic='map'):
         self.map = None
@@ -38,8 +38,8 @@ class MapCache(object):
         if i.width == 0 or i.height == 0:
             return
         self.msg = msg
-        self.map = GridMap(msg.data, i.width, i.height, i.resolution,
-                           i.origin.position.x, i.origin.position.y)
+        self.map = crop_known(GridMap(msg.data, i.width, i.height, i.resolution,
+                                      i.origin.position.x, i.origin.position.y))
 
 
 class ModuleAnnouncer(object):

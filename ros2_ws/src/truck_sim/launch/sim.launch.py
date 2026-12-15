@@ -69,6 +69,11 @@ def _launch_setup(context, *args, **kwargs):
     map_dir = os.path.join(REPO, 'maps', LaunchConfiguration('map_name').perform(context))
     localization = LaunchConfiguration('localization').perform(context)
     os.makedirs(map_dir, exist_ok=True)
+    lidar_map = LaunchConfiguration('lidar_map').perform(context) == 'true'
+    slam = LaunchConfiguration('slam').perform(context) == 'true' and not lidar_map
+    lidar_map_file = os.path.join(map_dir, 'lidar_map.npz')
+    if lidar_map and LaunchConfiguration('fresh_map').perform(context) == 'true' and os.path.exists(lidar_map_file):
+        os.remove(lidar_map_file)
     sitl_dir = os.path.join(SIM, '.sitl')
     os.makedirs(sitl_dir, exist_ok=True)
 
@@ -141,13 +146,16 @@ def _launch_setup(context, *args, **kwargs):
                               'odom': LaunchConfiguration('odom').perform(context),
                               'start_at': LaunchConfiguration('start_at'),
                               'fresh_map': LaunchConfiguration('fresh_map').perform(context)}.items(),
-            condition=IfCondition(LaunchConfiguration('slam'))),
+            condition=IfCondition(str(slam).lower())),
+        Node(package='truck_bringup', executable='lidar_mapper', name='lidar_mapper', output='screen',
+             condition=IfCondition(str(lidar_map).lower()),
+             parameters=[{'use_sim_time': True, 'file': lidar_map_file}]),
 
         # Task system + web page (http://localhost:8080)
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('truck_tasks'), 'launch', 'tasks.launch.py')),
-            launch_arguments={'use_sim_time': 'true', 'planner': 'true',
+            launch_arguments={'use_sim_time': 'true', 'planner': LaunchConfiguration('planner').perform(context),
                               'places_file': os.path.join(map_dir, 'places.json'),
                               'map_dir': map_dir,
                               'bags_dir': os.path.join(REPO, 'bags')}.items(),
@@ -169,8 +177,12 @@ def generate_launch_description():
         DeclareLaunchArgument('gui', default_value='true', description='Gazebo GUI (noVNC desktop)'),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('slam', default_value='true'),
+        DeclareLaunchArgument('lidar_map', default_value='false',
+                              description='the lidar-only mapper the truck runs, instead of RTAB-Map'),
         DeclareLaunchArgument('tasks', default_value='true',
                               description='task manager, navigator, explorer, web page on :8080'),
+        DeclareLaunchArgument('planner', default_value='true',
+                              description='built-in ROS planner (false when the LLM container answers)'),
         DeclareLaunchArgument('lidar', default_value='true',
                               description='fuse the simulated RPLidar A1 into SLAM'),
         DeclareLaunchArgument('odom', default_value='auto',

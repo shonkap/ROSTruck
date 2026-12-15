@@ -12,6 +12,9 @@ HTTP API (also handy for scripts):
     GET  /api/map.png    current occupancy map (row 0 = top = max y)
     GET  /api/camera.jpg latest left camera frame (downscaled, ~5 Hz)
     POST /api/task       a task JSON, e.g. {"type": "goto", "waypoints": [[1, 2]]}
+    POST /api/mission    a mission, the LLM's answer, or {"cancel": true} - see truck_tasks/mission.py
+    POST /api/planner    {"via": "wifi"} the LLM container checking in (every ~2 s)
+    POST /api/report     what the planner answered, shown on the page
     POST /api/cancel     {"id": 3} or {"id": "all"}
     POST /api/place      {"name", "x", "y"} | {"name", "here": true} | {"name", "delete": true}
     POST /api/record     {"action": "start", "preset": "slam"|"light", "seconds": 120} | {"action": "stop"}
@@ -65,6 +68,9 @@ class WebState(object):
         self.camera_time = 0.0
         self.places = []
         self.record = {}
+        self.mission = {}
+        self.landmarks = []
+        self.requests = []          # recent natural-language requests, for the LLM container
 
 
 class WebNode(Node):
@@ -92,6 +98,12 @@ class WebNode(Node):
         self._rec_pub = self.create_publisher(String, 'record/command', 10)
         self.create_subscription(String, 'record/status', self._on_record, LATCHED)
         self._cancel = self.create_publisher(String, 'tasks/cancel', 10)
+        self.relays = {'/api/mission': self.create_publisher(String, 'tasks/mission', 10),
+                       '/api/planner': self.create_publisher(String, 'tasks/planner', 10),
+                       '/api/report': self.create_publisher(String, 'tasks/reports', 10)}
+        self.create_subscription(String, 'tasks/mission_status', self._on_mission, LATCHED)
+        self.create_subscription(String, 'tasks/requests', self._on_request, 10)
+        self.create_subscription(String, 'object_landmarks', self._on_landmarks, 10)
         self.create_subscription(OccupancyGrid, 'map', self._on_map, LATCHED)
         self.create_subscription(Path, 'nav/path', self._on_path, 10)
         self.create_subscription(String, 'tasks/status', self._on_tasks, LATCHED)
@@ -220,6 +232,24 @@ class WebNode(Node):
             with self.state.lock:
                 self.state.record = d
 
+    def _on_mission(self, msg):
+        d = jparse(msg)
+        if isinstance(d, dict):
+            with self.state.lock:
+                self.state.mission = d
+
+    def _on_landmarks(self, msg):
+        d = jparse(msg)
+        if isinstance(d, list):
+            with self.state.lock:
+                self.state.landmarks = d
+
+    def _on_request(self, msg):
+        d = jparse(msg)
+        if isinstance(d, dict):
+            with self.state.lock:
+                self.state.requests = (self.state.requests + [d])[-5:]
+
     def _on_places(self, msg):
         d = jparse(msg)
         if isinstance(d, list):
@@ -241,7 +271,8 @@ class WebNode(Node):
                     'map': s.map_info, 'time': time.time(),
                     'ahead': self.obstacles.front(), 'behind': self.obstacles.rear(),
                     'guards': self.obstacles.seen(),
-                    'places': s.places, 'record': s.record,
+                    'places': s.places, 'record': s.record, 'mission': s.mission,
+                    'landmarks': s.landmarks, 'requests': s.requests,
                     'camera_age': (time.time() - s.camera_time) if s.camera_time else None}
 
     def submit(self, task):
@@ -307,6 +338,11 @@ def make_handler(node):
                 if not isinstance(body, dict) or 'type' not in body:
                     return self._send(400, '{"error": "task needs a type"}')
                 node.submit(body)
+                return self._send(200, '{"ok": true}')
+            if path in node.relays:
+                if not isinstance(body, dict):
+                    return self._send(400, '{"error": "needs a JSON object"}')
+                node.relays[path].publish(jmsg(body))
                 return self._send(200, '{"ok": true}')
             if path == '/api/save_map':
                 ok, message = node.save_map()

@@ -1,6 +1,10 @@
-"""Explorer module: the "map_room" task.
+"""Explorer module: the "map_room" and "find_object" tasks.
 
     task: {"type": "map_room", "max_minutes": 10, "save_as": "~/maps/room"}
+    task: {"type": "find_object", "label": "red bin", "max_minutes": 10}
+          explores the same way and also looks wherever the camera hasn't yet;
+          as soon as the detector has put that label on
+          the map (object_landmarks) drives up to it. Fails if it is nowhere to be found.
 
 1. warm-up lap: a slow 1 m-radius circle so the forward-looking stereo pair
    sees the room before there's a map to plan on (the truck can't spin in place)
@@ -20,7 +24,8 @@ from std_msgs.msg import Empty, String
 
 from truck_common.maps import save_nav2_map
 from truck_common.ros import PoseTracker, jparse, run_node
-from truck_tasks.planning import approach_point, frontiers, mark_driven, reachable_free
+from truck_tasks.places_node import normalize
+from truck_tasks.planning import CameraCoverage, approach_point, frontiers, mark_driven, reachable_free
 from truck_tasks.ros_common import MapCache, ModuleAnnouncer
 
 
@@ -47,7 +52,10 @@ class Explorer(Node):
         self._cancel_pub = self.create_publisher(Empty, 'nav/cancel', 10)
         self.create_subscription(String, 'nav/state', self._on_nav, 10)
         self.create_subscription(String, 'fc/status', self._on_fc, 10)
-        self._task = ModuleAnnouncer(self, 'explorer', ['map_room'], self._on_task, self._abort)
+        self._task = ModuleAnnouncer(self, 'explorer', ['map_room', 'find_object'], self._on_task, self._abort)
+        self._landmarks = []
+        self._find = None                # normalised label while a find_object runs
+        self.create_subscription(String, 'object_landmarks', self._on_landmarks, 10)
         self._phase = 'idle'
         self._fc_ok = False
         self.create_timer(0.1, self._safe_loop)
@@ -58,20 +66,36 @@ class Explorer(Node):
     def _on_fc(self, msg):
         self._fc_ok = 'relaying_cmd_vel=True' in msg.data
 
+    def _on_landmarks(self, msg):
+        d = jparse(msg)
+        self._landmarks = d if isinstance(d, list) else []
+
     def _on_task(self, task):
+        self._find = normalize(task.get('label', '')) if task.get('type') == 'find_object' else None
+        self._name = 'map_room' if self._find is None else 'find_object'
+        if self._find == '':
+            self._task.feedback('failed', 'find_object needs a label')
+            return
         self._deadline = self._now() + 60.0 * float(task.get('max_minutes', 10))
         sd = self.get_parameter('save_dir').value
         self._save_as = task.get('save_as') or (os.path.join(sd, 'map') if sd else None)
         self._blacklist = []
         self._driven = []           # (x, y) every ~10 cm of our own path
+        self._looked = CameraCoverage()
+        self._boxed_at, self._boxed = None, 0    # goals failed in a row without getting away
+        self._last_look = 0.0
         self._goal = None
         self._warmup_left = 2.0 * math.pi * self.get_parameter('warmup_radius').value / \
             self.get_parameter('warmup_speed').value
         self._phase = 'warmup'
-        self.get_logger().info('map_room: warm-up lap ({:.0f} s)'.format(self._warmup_left))
+        if self._find and self._known_area() > 6.0:     # enough of a map to plan on: go and look
+            self._phase = 'frontier'
+            self.get_logger().info('find_object: looking for "{}"'.format(self._find))
+            return
+        self.get_logger().info(self._name + ': warm-up lap ({:.0f} s)'.format(self._warmup_left))
 
     def _abort(self):
-        if self._phase == 'frontier':
+        if self._phase in ('frontier', 'approach'):
             self._cancel_pub.publish(Empty())
         if self._phase != 'idle':
             self._cmd.publish(Twist())
@@ -89,14 +113,21 @@ class Explorer(Node):
         msg = '{} - {:.1f} m^2 mapped'.format(why, area)
         if ok and self._save_as and self._map.msg is not None:
             msg += '; ' + save_nav2_map(self._map.msg, self._save_as)
-        self.get_logger().info('map_room: ' + msg)
+        self.get_logger().info('{}: {}'.format(self._name, msg))
         self._task.feedback('succeeded' if ok else 'failed', msg, progress=round(area, 1))
 
     def _on_nav(self, msg):
-        if self._phase != 'frontier' or self._goal is None:
+        if self._phase not in ('frontier', 'approach') or self._goal is None:
             return
         st = jparse(msg)
         if not isinstance(st, dict):
+            return
+        if self._phase == 'approach':
+            at = '"{}" at ({:.2f}, {:.2f})'.format(self._find, *self._goal)
+            if st.get('state') == 'succeeded':
+                self._finish(True, 'parked next to ' + at)
+            elif st.get('state') == 'failed':
+                self._finish(False, 'saw {} but cannot get there: {}'.format(at, st.get('message')))
             return
         if st.get('state') == 'succeeded':
             # Standing at a frontier doesn't always reveal what's behind it
@@ -108,6 +139,16 @@ class Explorer(Node):
                 self._goal[0], self._goal[1], st.get('message')))
             self._blacklist.append(self._goal)
             self._goal = None
+            pose = self._pose.pose()
+            if pose is not None and 'stuck' in str(st.get('message')):
+                if self._boxed_at is None or math.hypot(pose[0] - self._boxed_at[0],
+                                                        pose[1] - self._boxed_at[1]) > 0.5:
+                    self._boxed_at, self._boxed = pose[:2], 0
+                self._boxed += 1
+                if self._boxed >= 2:
+                    # Trying every other goal from here takes 40 s each: report it instead,
+                    # so a mission can ask for help or go home.
+                    self._finish(False, 'boxed in at ({:.2f}, {:.2f})'.format(*pose[:2]))
 
     def _safe_loop(self):
         try:
@@ -124,16 +165,56 @@ class Explorer(Node):
                               math.hypot(p[0] - self._driven[-1][0], p[1] - self._driven[-1][1]) > 0.1):
             self._driven.append((p[0], p[1]))
 
+    def _approach(self, lm):
+        """The object is on the map: park next to it."""
+        gm, pose = self._map.map, self._pose.pose()
+        if gm is None or pose is None:
+            return
+        gm = mark_driven(gm, self._driven + [pose[:2]], self.get_parameter('driven_radius').value)
+        reach = reachable_free(gm, pose[:2], self.get_parameter('robot_radius').value)
+        goal = approach_point(gm, (lm['x'], lm['y']), reach, self.get_parameter('standoff').value,
+                              self.get_parameter('approach_max').value)
+        if goal is None:
+            return                                       # keep exploring, a way may turn up
+        self._cmd.publish(Twist())
+        # No nav/cancel first: the new goal replaces the old one, and a cancel on its own
+        # topic can arrive after it and wipe it.
+        self._phase, self._goal = 'approach', (lm['x'], lm['y'])
+        self.get_logger().info('find_object: "{}" is at ({:.2f}, {:.2f}), parking at ({:.2f}, {:.2f})'.format(
+            self._find, lm['x'], lm['y'], *goal))
+        self._drive_to(goal)
+
+    def _drive_to(self, goal):
+        msg = PoseStamped()
+        msg.header.frame_id = 'map'
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.pose.position.x, msg.pose.position.y = goal
+        msg.pose.orientation.w = 1.0
+        self._goal_pub.publish(msg)
+
     def _loop(self):
         if self._phase == 'idle':
             return
         self._track_path()
         if self._now() > self._deadline:
-            self._finish(True, 'time limit reached')
+            self._finish(self._find is None, 'time limit reached')
             return
         if not self._fc_ok:
             self._task.feedback('running', 'waiting for FC: GUIDED + armed')
             return
+        if self._phase == 'approach':
+            self._task.feedback('running', 'driving up to "{}"'.format(self._find))
+            return
+        if self._find:
+            gm, pose = self._map.map, self._pose.pose()
+            if gm is not None and pose is not None and self._now() - self._last_look > 0.5:
+                self._last_look = self._now()
+                self._looked.look(gm, pose)
+            for lm in self._landmarks:
+                if normalize(lm.get('label', '')) == self._find:
+                    self._approach(lm)
+                    if self._phase == 'approach':
+                        return
         if self._phase == 'warmup':
             v = self.get_parameter('warmup_speed').value
             cmd = Twist()
@@ -176,20 +257,32 @@ class Explorer(Node):
                 self._blacklist.append((fx, fy))
                 continue
             cands.append((goal, (fx, fy), size, d))
+        if self._find:
+            # The lidar maps a room before the camera has looked around in it. Both kinds of
+            # goal compete by size, so open floor comes before slivers behind furniture,
+            # where a car-like truck gets boxed in.
+            reach = reachable_free(gm, pose[:2], rr)
+            for fx, fy, size in self._looked.unseen(gm, reach):
+                if any(math.hypot(fx - b[0], fy - b[1]) <= rb for b in self._blacklist):
+                    continue
+                goal = approach_point(gm, (fx, fy), reach, self.get_parameter('standoff').value, 0.6)
+                if goal is not None:
+                    d = math.hypot(goal[0] - pose[0], goal[1] - pose[1])
+                    if d >= dmin:
+                        cands.append((goal, (fx, fy), size, d))
         if not cands:
-            self._finish(True, 'no frontiers left')
+            if self._find:
+                self._finish(False, 'no "{}" anywhere the truck can get to'.format(self._find))
+            else:
+                self._finish(True, 'no frontiers left')
             return
         # big and close is best
         goal, front, size, _ = max(cands, key=lambda c: c[2] / (1.0 + c[3]))
         self._goal = front           # blacklisted by frontier position once done
         self._goal_xy = goal
-        msg = PoseStamped()
-        msg.header.frame_id = 'map'
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.pose.position.x, msg.pose.position.y = goal
-        msg.pose.orientation.w = 1.0
-        self._goal_pub.publish(msg)
-        self.get_logger().info('map_room: frontier ({:.2f}, {:.2f}) size {}, parking at ({:.2f}, {:.2f}) '
+        self._drive_to(goal)
+        self.get_logger().info('exploring: '
+                               'frontier ({:.2f}, {:.2f}) size {}, parking at ({:.2f}, {:.2f}) '
                                '- {} candidates'.format(front[0], front[1], size, goal[0], goal[1],
                                                         len(cands)))
 
