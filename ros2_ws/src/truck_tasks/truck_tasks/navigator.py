@@ -12,6 +12,15 @@ path with pure pursuit. This truck is car-like (front + rear steer, no skid
 steering, can't turn on the spot), so the turn rate is always capped at
 speed / min_turn_radius; the radius is raised automatically if fc_bridge's
 steering monitor learns that the truck can't turn as tight as configured.
+
+Where to look: _loop runs 10x per second and lists the steps in order.
+  truck does nothing          _wait_until_ready
+  stops early / drives past   _waypoint_reached
+  gives up, "stuck"           _check_progress, then _back_up
+  odd route, "no path"        _update_path (the planner itself is in planning.py)
+  keeps turning around        _three_point_turn
+  too fast / cuts corners     _follow_path
+  "localization lost"         _handle_lost
 """
 import math
 
@@ -26,6 +35,12 @@ from truck_common.guards import LiveObstacles, Obstacles
 from truck_common.ros import LATCHED, PoseTracker, jmsg, jparse, run_node
 from truck_tasks.places_node import normalize, resolve_waypoints
 from truck_tasks.ros_common import MapCache, ModuleAnnouncer
+
+
+PROGRESS_STEP = 0.05        # m closer to the goal that counts as progress
+REAR_STOP = 0.15            # m behind the rear bumper: stop backing out
+MIN_REPLAN_GAP = 0.5        # s between replans when something blocks the path
+LOST_BACKUP_SPEED = 0.15    # m/s, backing away when localization is lost
 
 
 class Navigator(Node):
@@ -90,6 +105,8 @@ class Navigator(Node):
         self._backup_turn = 0.0
         self._lost_since = None
         self._last_lost_backup = -math.inf
+        self._turns = 0           # three-point turns since we last got closer
+        self._turn = None         # the ThreePointTurn being driven
         self._turning_since = None
         self.create_timer(0.1, self._safe_loop)
 
@@ -142,10 +159,16 @@ class Navigator(Node):
         self._best_dist = math.inf
         self._best_time = self._now()
         self._replans_stuck = 0
-        self._turns = 0             # three-point turns since we last got closer
+        self._turns = 0
         self._state('driving', 'to ({:.2f}, {:.2f})'.format(*self._goals[0]))
 
-    # --------------------------------------------------------------- loop
+    # ------------------------------------------------------------- outputs
+    def _drive(self, speed, turn_rate):
+        """Send one drive command (m/s, rad/s; + turn_rate = counter-clockwise)."""
+        cmd = Twist()
+        cmd.linear.x, cmd.angular.z = speed, turn_rate
+        self._cmd.publish(cmd)
+
     def _state(self, state, message=''):
         self._state_pub.publish(jmsg({'state': state, 'message': message,
                                       'goals': self._goals}))
@@ -160,6 +183,7 @@ class Navigator(Node):
             self._task.feedback('succeeded' if ok else 'failed', why)
         self._from_task = False
 
+    # --------------------------------------------------------------- loop
     def _safe_loop(self):
         # A bug must fail the current task, not kill the module.
         try:
@@ -170,138 +194,179 @@ class Navigator(Node):
             self._stop('internal error: {}'.format(exc))
 
     def _loop(self):
+        """One control step, 10x per second.
+
+        Each step below returns True if it dealt with this tick (it waited,
+        stopped or drove the truck itself), and then the rest is skipped.
+        """
         if not self._goals:
             return
+        pose = self._pose.pose()
+        if self._wait_until_ready(pose):
+            return
+        gx, gy = self._goals[0]
+        dist = math.hypot(gx - pose[0], gy - pose[1])
+        if self._waypoint_reached(dist):
+            return
+        now = self._now()
+        if self._check_progress(now, pose, dist):
+            return
+        if self._back_up(now):
+            return
+        if self._update_path(now, pose):
+            return
+        min_r = max(self._min_r.values())
+        v, w, idx = pure_pursuit(pose, self._path, self._lookahead, self._speed, min_r)
+        if self._three_point_turn(now, pose, dist, self._path[idx], min_r):
+            return
+        self._follow_path(v, w, dist)
+
+    def _wait_until_ready(self, pose):
+        """True while the FC, the map or our position is missing."""
         if not self._fc_ok:
             # FC not GUIDED+armed: nothing would move. Don't count this as stuck.
             self._best_time = self._now()
             self._task.feedback('running', 'waiting for FC: GUIDED + armed ({})'.format(self._fc_status))
-            return
-        pose = self._pose.pose()
-        gm = self._map.map
-        if gm is None:
+            return True
+        if self._map.map is None:
             self._best_time = self._now()
             self._task.feedback('running', 'waiting for a map (is SLAM running?)')
-            return
+            return True
         if pose is None:
             self._handle_lost()
-            return
+            return True
         self._lost_since = None
-        gx, gy = self._goals[0]
-        dist = math.hypot(gx - pose[0], gy - pose[1])
+        return False
+
+    def _waypoint_reached(self, dist):
+        """At the waypoint: go on to the next one, or finish. True if reached."""
         last = len(self._goals) == 1
         # intermediate waypoints: switch to the next one a lookahead early, so
         # the truck drives through them instead of cornering on the spot
-        if dist < (self._tol if last else max(self._tol, self._lookahead)):
-            self._goals.pop(0)
-            if not self._goals:
-                self._stop('arrived', ok=True)
-                return
-            self._task.feedback('running', 'waypoint reached, {} left'.format(len(self._goals)))
-            self._start_leg()
-            return
+        if dist >= (self._tol if last else max(self._tol, self._lookahead)):
+            return False
+        self._goals.pop(0)
+        if not self._goals:
+            self._stop('arrived', ok=True)
+            return True
+        self._task.feedback('running', 'waypoint reached, {} left'.format(len(self._goals)))
+        self._start_leg()
+        return True
 
-        now = self._now()
-        if dist < self._best_dist - 0.05:
+    def _check_progress(self, now, pose, dist):
+        """Not getting closer for stuck_timeout: start backing out. True = gave up."""
+        if dist < self._best_dist - PROGRESS_STEP:
             self._best_dist, self._best_time = dist, now
             self._turns = 0
-        elif now - self._best_time > self._stuck_timeout:
-            self._replans_stuck += 1
-            if self._replans_stuck > 2:
-                self._stop('stuck: no progress for {:.0f} s'.format(3 * self._stuck_timeout))
-                return
-            # Probably nosed into something (a wall the turning circle can't clear):
-            # back out on full lock so the nose swings towards where the path goes,
-            # like a driver would - straight back just leads into the same wall.
-            bs = self.get_parameter('backup_speed').value
-            self._backup_until = now + self.get_parameter('backup_distance').value / bs
-            toward = self._path[min(len(self._path) - 1, 3)] if self._path else (gx, gy)
-            self._backup_turn = math.copysign(bs / max(self._min_r.values()),
-                                              heading_error(pose, toward))
-            self.get_logger().warn('no progress: backing out turning {}, then replanning'.format(
-                'left' if self._backup_turn > 0 else 'right'))
-            self._best_time, self._last_plan = now, -math.inf
-            self._path = None
-        if now < self._backup_until:
-            rear = self._obstacles.rear()
-            if rear is not None and rear < 0.15:      # backed up as far as it goes
-                self._backup_until = now
-            else:
-                cmd = Twist()
-                # yaw-rate semantics hold in reverse (+ = CCW), so the same sign turns the nose that way
-                cmd.linear.x, cmd.angular.z = -self.get_parameter('backup_speed').value, self._backup_turn
-                self._cmd.publish(cmd)
-                self._best_time = now
-                return
+            return False
+        if now - self._best_time <= self._stuck_timeout:
+            return False
+        self._replans_stuck += 1
+        if self._replans_stuck > 2:
+            self._stop('stuck: no progress for {:.0f} s'.format(3 * self._stuck_timeout))
+            return True
+        # Probably nosed into something (a wall the turning circle can't clear):
+        # back out on full lock so the nose swings towards where the path goes,
+        # like a driver would - straight back just leads into the same wall.
+        speed = self.get_parameter('backup_speed').value
+        self._backup_until = now + self.get_parameter('backup_distance').value / speed
+        toward = self._path[min(len(self._path) - 1, 3)] if self._path else self._goals[0]
+        self._backup_turn = math.copysign(speed / max(self._min_r.values()),
+                                          heading_error(pose, toward))
+        self.get_logger().warn('no progress: backing out turning {}, then replanning'.format(
+            'left' if self._backup_turn > 0 else 'right'))
+        self._best_time, self._last_plan = now, -math.inf
+        self._path = None
+        return False
 
+    def _back_up(self, now):
+        """Reverse while _check_progress asked for it. True while reversing."""
+        if now >= self._backup_until:
+            return False
+        rear = self._obstacles.rear()
+        if rear is not None and rear < REAR_STOP:      # backed up as far as it goes
+            self._backup_until = now
+            return False
+        # yaw-rate semantics hold in reverse (+ = CCW), so the same sign turns the nose that way
+        self._drive(-self.get_parameter('backup_speed').value, self._backup_turn)
+        self._best_time = now
+        return True
+
+    def _update_path(self, now, pose):
+        """Plan a new path if one is due. True = no way to the goal, stopped."""
+        goal = self._goals[0]
         live = self._live.points()
-        due = self._path is None or now - self._last_plan > self._replan
-        # something stepped onto the path: replan now (at most twice a second)
-        # (clearance a bit under the planner's own, or every fresh path that hugs an
-        # obstacle at exactly robot_radius would count as blocked again)
-        if not due and now - self._last_plan > 0.5 and \
+        if not self._replan_due(now, pose, live):
+            return False
+        path = plan(self._map.map, pose[:2], goal, self._radius, live)
+        if path is None and self._path is None and len(live):
+            # nothing to follow (e.g. just backed out) and blocked only by what the
+            # sensors see right now, which may move away: plan on the map alone and
+            # let the guards hold the truck meanwhile. With a current path, keep it.
+            path = plan(self._map.map, pose[:2], goal, self._radius)
+        self._last_plan = now
+        if path is not None:
+            self._path = path
+            self._publish_path(path)
+        elif self._path is None:
+            self._stop('no path to ({:.2f}, {:.2f})'.format(*goal))
+            return True
+        return False
+
+    def _replan_due(self, now, pose, live):
+        """No path yet, the path is old, or something just stepped onto it."""
+        if self._path is None or now - self._last_plan > self._replan:
+            return True
+        # clearance a bit under the planner's own, or every fresh path that hugs an
+        # obstacle at exactly robot_radius would count as blocked again
+        if now - self._last_plan > MIN_REPLAN_GAP and \
                 path_blocked(self._path, live, 0.75 * self._radius, start_xy=pose[:2]):
-            due = True
             self.get_logger().info('obstacle on the path: replanning around it',
                                    throttle_duration_sec=3.0)
-        if due:
-            path = plan(gm, pose[:2], (gx, gy), self._radius, live)
-            if path is None and self._path is None and len(live):
-                # nothing to follow (e.g. just backed out) and blocked only by what the
-                # sensors see right now, which may move away: plan on the map alone and
-                # let the guards hold the truck meanwhile. With a current path, keep it.
-                path = plan(gm, pose[:2], (gx, gy), self._radius)
-            self._last_plan = now
-            if path is None:
-                if self._path is None:
-                    self._stop('no path to ({:.2f}, {:.2f})'.format(gx, gy))
-                    return
-            else:
-                self._path = path
-                self._publish_path(path)
+            return True
+        return False
 
-        min_r = max(self._min_r.values())
-        v, w, idx = pure_pursuit(pose, self._path, self._lookahead, self._speed, min_r)
-
-        # Path leads behind us: a car can't pivot, so do a three-point turn.
-        err = heading_error(pose, self._path[idx])
+    def _three_point_turn(self, now, pose, dist, target, min_r):
+        """Path leads behind us: a car can't pivot, so do a three-point turn.
+        True while turning (or when it gave up)."""
         g = self.get_parameter
-        if self._turning_since is None and abs(err) > g('turnaround_start').value and dist > self._tol:
+        err = heading_error(pose, target)
+        if self._turning_since is None:
+            if abs(err) <= g('turnaround_start').value or dist <= self._tol:
+                return False
             self._turns += 1
             if self._turns > g('max_turns').value:
                 # e.g. a point beside the truck, inside its turning circle: every turn
                 # ends with it still off to the side. Give up so the caller picks another.
                 self._stop('cannot line up with ({:.2f}, {:.2f}): {} three-point turns without '
-                           'getting closer'.format(gx, gy, self._turns - 1))
-                return
+                           'getting closer'.format(self._goals[0][0], self._goals[0][1], self._turns - 1))
+                return True
             self._turning_since = now
             self._turn = ThreePointTurn()
             self.get_logger().info('target behind ({:.0f} deg): three-point turn'.format(math.degrees(err)))
-        if self._turning_since is not None:
-            if abs(err) < g('turnaround_done').value or now - self._turning_since > g('turnaround_max_s').value:
-                self._turning_since = None
-            else:
-                tv, tw = self._turn.step(now, pose, self._path[idx], gm, min_r, self._obstacles.front(),
-                                         self._obstacles.rear())
-                cmd = Twist()
-                cmd.linear.x, cmd.angular.z = tv, tw
-                self._cmd.publish(cmd)
-                if not self._turn.boxed_in:
-                    self._best_time = now  # turning in place isn't "no progress" (unless boxed in)
-                self._task.feedback('running', 'three-point turn ({:.0f} deg to go, {}){}'.format(
-                    math.degrees(abs(err)), 'reversing' if tv < 0 else 'forward',
-                    ' - boxed in' if self._turn.boxed_in else ''))
-                return
+        if abs(err) < g('turnaround_done').value or now - self._turning_since > g('turnaround_max_s').value:
+            self._turning_since = None
+            return False
+        v, w = self._turn.step(now, pose, target, self._map.map, min_r,
+                               self._obstacles.front(), self._obstacles.rear())
+        self._drive(v, w)
+        if not self._turn.boxed_in:
+            self._best_time = now  # turning in place isn't "no progress" (unless boxed in)
+        self._task.feedback('running', 'three-point turn ({:.0f} deg to go, {}){}'.format(
+            math.degrees(abs(err)), 'reversing' if v < 0 else 'forward',
+            ' - boxed in' if self._turn.boxed_in else ''))
+        return True
+
+    def _follow_path(self, v, w, dist):
+        """Normal driving: steer along the path, slower in curves and at the end."""
         # Work in curvature (1/m): the path shape doesn't depend on speed.
         k = w / v if v else 0.0
         side = 'left' if k > 0 else 'right'
         k = max(-1.0 / self._min_r[side], min(1.0 / self._min_r[side], k))   # per-side limit
-        v = speed_for_curvature(k, self._speed, max(self._speed, g('max_speed').value))
-        if last:
+        v = speed_for_curvature(k, self._speed, max(self._speed, self.get_parameter('max_speed').value))
+        if len(self._goals) == 1:
             v *= max(0.4, min(1.0, dist / 0.6))        # slow down for the final stop
-        cmd = Twist()
-        cmd.linear.x, cmd.angular.z = v, k * v
-        self._cmd.publish(cmd)
+        self._drive(v, k * v)
         self._task.feedback('running', '{:.1f} m to waypoint, {} left'.format(dist, len(self._goals)),
                             progress=round(dist, 2))
 
@@ -317,17 +382,18 @@ class Navigator(Node):
             self._stop('localization lost for {:.0f} s - check the cameras / SLAM'.format(
                 now - self._lost_since))
             return
+        speed = 0.0
         if now - self._lost_since > 2.0:
             # Only a real loss pauses the stuck timer. Brief gaps that kept resetting it
             # once let the truck retry an unreachable goal forever.
             self._best_time = now
-        cmd = Twist()
-        if now - self._lost_since > 2.0 and now - self._last_lost_backup < 3.0:
-            cmd.linear.x = -0.15
-        elif now - self._last_lost_backup > 8.0 and now - self._lost_since > 2.0:
-            self._last_lost_backup = now
-            cmd.linear.x = -0.15
-        self._cmd.publish(cmd)
+            # reverse for 3 s, wait 5 s for tracking to come back, repeat
+            since_backup = now - self._last_lost_backup
+            if since_backup > 8.0:
+                self._last_lost_backup = now
+            if since_backup < 3.0 or since_backup > 8.0:
+                speed = -LOST_BACKUP_SPEED
+        self._drive(speed, 0.0)
         self._task.feedback('running', 'localization lost - backing up to recover')
 
     def _publish_path(self, pts):

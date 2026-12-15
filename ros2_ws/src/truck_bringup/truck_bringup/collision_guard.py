@@ -12,42 +12,14 @@ plane are caught. Publishes safety/stereo/forward_limit and front_distance
 (from the front bumper, see truck_common/guards.py). It only looks forward;
 reversing is covered by the lidar and map guards.
 """
-import math
-
-import numpy as np
 from rclpy.node import Node
 from sensor_msgs.msg import PointCloud2
 
-from truck_bringup.stereo_pair import Disparity, StereoPair, intrinsics
+from truck_bringup.stereo_pair import Disparity, StereoPair, intrinsics, obstacle_points
 from truck_common.clouds import thin, xy_to_cloud
 from truck_common.guards import GuardPublisher, corridor_distances
-from truck_common.images import gray, image_to_bgr
+from truck_common.images import image_to_bgr
 from truck_common.ros import run_node
-
-
-def obstacle_points(disp, fx, fy, cx, cy, baseline, cam_height, pitch, cam_x=0.0,
-                    min_height=0.05, max_height=0.37, max_range=1.5, step=2):
-    """Obstacle points (Nx2, truck frame: x forward from base_link, y left) from
-    a disparity map, selected by HEIGHT above the floor.
-
-    Every valid disparity pixel becomes a 3D point; with the camera's height
-    and downward pitch it gets a height above the floor. Points between
-    min_height (5 cm = 2 in) and max_height (the truck's own height + margin)
-    up to max_range ahead are obstacles - the floor drops out, low things are
-    kept, and a table top the truck fits under is ignored.
-    """
-    d = disp[::step, ::step]
-    vs, us = np.nonzero(d > 1.0)
-    if len(vs) == 0 or fx <= 0 or baseline <= 0:
-        return np.zeros((0, 2))
-    z = fx * baseline / d[vs, us]                  # optical depth
-    x = (us * step - cx) * z / fx                  # right
-    y = (vs * step - cy) * z / fy                  # down
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    fwd = z * cp - y * sp                          # level-frame forward
-    h = cam_height - (y * cp + z * sp)             # height above the floor
-    keep = (h >= min_height) & (h <= max_height) & (fwd > 0) & (fwd <= max_range)
-    return np.c_[cam_x + fwd[keep], -x[keep]]
 
 
 class CollisionGuard(Node):
@@ -75,12 +47,12 @@ class CollisionGuard(Node):
         self._points = self.create_publisher(PointCloud2, 'safety/stereo/points', 10)
         self._disparity = Disparity()
         self._logged = False
-        StereoPair(self, g('left_topic'), g('right_topic'), self._process, g('rate_hz'))
+        StereoPair(self, g('left_topic'), g('right_topic'), self._update_speed_limit, g('rate_hz'))
 
-    def _process(self, lmsg, rmsg, linfo, rinfo):
+    def _update_speed_limit(self, lmsg, rmsg, linfo, rinfo):
         g = self._g
         s = g('scale')
-        gl, gr = gray(image_to_bgr(lmsg), s), gray(image_to_bgr(rmsg), s)
+        disp = self._disparity(image_to_bgr(lmsg), image_to_bgr(rmsg), scale=s)
         k = intrinsics(linfo, rinfo, s)
         if not self._logged:
             self._logged = True
@@ -88,8 +60,8 @@ class CollisionGuard(Node):
                 'guard: obstacles {:.2f}-{:.2f} m tall within {:.2f} m of the centre line, '
                 'up to {:.1f} m ahead ({}x{}, fx {:.0f}, baseline {:.3f} m)'.format(
                     g('min_height'), g('max_height'), g('half_width'), g('max_range'),
-                    gl.shape[1], gl.shape[0], k.fx, k.baseline))
-        pts = obstacle_points(self._disparity(gl, gr), k.fx, k.fy, k.cx, k.cy, k.baseline,
+                    disp.shape[1], disp.shape[0], k.fx, k.baseline))
+        pts = obstacle_points(disp, k.fx, k.fy, k.cx, k.cy, k.baseline,
                               g('cam_height'), g('cam_pitch'), g('cam_x'), g('min_height'),
                               g('max_height'), g('max_range'))
         dist, _ = corridor_distances(pts, g('front_x'), -1e9, g('half_width'), g('min_points'))

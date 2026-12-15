@@ -90,40 +90,6 @@ class OnnxDetector(object):
                 for i in keep]
 
 
-def bbox_point(bbox, disp, fx, fy, cx, cy, baseline, scale=1.0):
-    """3D point (optical frame: x right, y down, z forward) of a detection,
-    from the median valid disparity inside its (shrunk) box. None if no depth.
-    disp may be computed on an image downscaled by `scale`."""
-    x0, y0, x1, y1 = bbox
-    mx, my = (x1 - x0) // 4, (y1 - y0) // 4
-    sx0, sy0 = int((x0 + mx) * scale), int((y0 + my) * scale)
-    sx1, sy1 = int((x1 - mx) * scale) + 1, int((y1 - my) * scale) + 1
-    patch = disp[max(0, sy0):sy1, max(0, sx0):sx1]
-    valid = patch[patch > 0.5]
-    if valid.size < 5:
-        return None
-    d = float(np.median(valid)) / scale          # back to full-resolution pixels
-    z = fx * baseline / d
-    u, v = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-    return ((u - cx) * z / fx, (v - cy) * z / fy, z)
-
-
-def ground_point(bbox, fx, fy, cx, cy, cam_height, pitch):
-    """3D point (optical frame) where the bottom-centre of the box meets the
-    floor, for a camera cam_height above a flat floor, tilted down by pitch.
-    Works on texture-less objects stereo can't range. None if the ray doesn't
-    hit the floor (bottom of the box at/above the horizon)."""
-    x0, y0, x1, y1 = bbox
-    u, v = (x0 + x1) / 2.0, float(y1)
-    rx, ry, rz = (u - cx) / fx, (v - cy) / fy, 1.0
-    # optical (y down, z forward) -> level frame rotated by the pitch:
-    y_level = ry * math.cos(pitch) + rz * math.sin(pitch)
-    if y_level <= 0.02:
-        return None
-    t = cam_height / y_level
-    return (rx * t, ry * t, rz * t)
-
-
 def quat_rotate(q, p):
     """Rotate point p by quaternion q = (x, y, z, w)."""
     x, y, z, w = q

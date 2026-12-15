@@ -28,10 +28,10 @@ from rclpy.node import Node
 from rclpy.time import Time
 from std_msgs.msg import String
 
-from truck_bringup.detection import (ColorBlobDetector, LandmarkMap, OnnxDetector, bbox_point,
-                                     ground_point, quat_rotate, rule_matches)
-from truck_bringup.stereo_pair import Disparity, StereoPair, intrinsics
-from truck_common.images import gray, image_to_bgr
+from truck_bringup.detection import (ColorBlobDetector, LandmarkMap, OnnxDetector,
+                                     quat_rotate, rule_matches)
+from truck_bringup.stereo_pair import Disparity, StereoPair, bbox_point, ground_point, intrinsics
+from truck_common.images import image_to_bgr
 from truck_common.ros import Tf, jmsg, run_node
 
 
@@ -77,11 +77,11 @@ class DetectorNode(Node):
         self._lm_pub = self.create_publisher(String, 'object_landmarks', 10)
         self._cand_pub = self.create_publisher(String, 'object_landmarks/candidates', 10)
         self._task_pub = self.create_publisher(String, 'tasks/submit', 10)
-        StereoPair(self, g('left_topic'), g('right_topic'), self._process, g('rate_hz'))
+        StereoPair(self, g('left_topic'), g('right_topic'), self._detect_objects, g('rate_hz'))
         self.create_timer(1.0, self._publish_landmarks)
         self.get_logger().info('detector: backend {}, {} rule(s)'.format(g('backend'), len(self._rules)))
 
-    def _process(self, lmsg, rmsg, linfo, rinfo):
+    def _detect_objects(self, lmsg, rmsg, linfo, rinfo):
         left = image_to_bgr(lmsg)
         dets = self._detector.detect(left)
         if not dets:
@@ -89,7 +89,7 @@ class DetectorNode(Node):
             return
         k = intrinsics(linfo, rinfo)
         s = 0.5
-        disp = self._disparity(gray(left, s), gray(image_to_bgr(rmsg), s))
+        disp = self._disparity(left, image_to_bgr(rmsg), scale=s)
         # at the image's time; sim/real timing jitter: fall back to the latest
         frame = (self._g('map_frame'), lmsg.header.frame_id)
         tf = self._tf.lookup(*frame, stamp=Time.from_msg(lmsg.header.stamp)) or self._tf.lookup(*frame)

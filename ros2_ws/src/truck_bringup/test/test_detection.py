@@ -4,8 +4,8 @@ import math
 import numpy as np
 import pytest
 
-from truck_bringup.detection import (ColorBlobDetector, LandmarkMap, bbox_point, ground_point,
-                                     quat_rotate, rule_matches)
+from truck_bringup.detection import ColorBlobDetector, LandmarkMap, quat_rotate, rule_matches
+from truck_bringup.stereo_pair import bbox_point, ground_point
 
 
 def test_color_blob_finds_red_square_not_scribbles():

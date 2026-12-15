@@ -15,6 +15,8 @@ echo "== lint (pyflakes)"
 python3 -m pyflakes src/*/fc_bridge src/*/truck_* src/*/launch "$REPO"/scripts/*.py && echo "lint OK"
 echo "== shell syntax"
 for f in "$REPO"/scripts/*.sh "$REPO"/sim/*.sh "$REPO"/docker/*.sh; do bash -n "$f"; done && echo "shell OK"
+echo "== QUICK_GUIDE.md still matches the code"
+python3 "$REPO/scripts/check_quick_guide.py"
 if [ "${1:-}" = "--smoke" ]; then
     echo "== simulator smoke test"
     python3 "$REPO/scripts/sim_smoke_test.py"

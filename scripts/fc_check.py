@@ -12,6 +12,7 @@ Exit code 0 = link healthy, 1 = something failed (see the FAIL lines).
 Python 3.6 compatible, so it also runs on the Jetson.
 """
 import argparse
+import math
 import sys
 import time
 from collections import Counter
@@ -61,29 +62,13 @@ def info(text):
     print('        ' + text)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--conn', default=default_conn(),
-                    help='pymavlink connection string (default: %(default)s)')
-    ap.add_argument('--baud', type=int, default=115200)
-    ap.add_argument('--seconds', type=float, default=5.0, help='rate measurement window')
-    ap.add_argument('--save-params', metavar='FILE', help='write all FC params to FILE')
-    args = ap.parse_args()
-
-    print('Connecting to {} ...'.format(args.conn))
-    try:
-        m = mavutil.mavlink_connection(args.conn, baud=args.baud, source_system=255,
-                                       source_component=MAV.MAV_COMP_ID_ONBOARD_COMPUTER + 1)
-    except Exception as exc:
-        fail("can't open {}: {}".format(args.conn, exc))
-        return 1
-
+def check_heartbeat(m):
+    """Is a rover talking to us? False = no link, the other checks can't run."""
     print('\n[1] Heartbeat')
     hb = wait_autopilot(m, 10.0)
     if hb is None:
         fail('no autopilot heartbeat in 10 s (wrong port? another program holding it?)')
-        return 1
+        return False
     armed = bool(hb.base_mode & MAV.MAV_MODE_FLAG_SAFETY_ARMED)
     ok('system {} comp {}, type={} ({}), mode={} ({}), armed={}'.format(
         m.target_system, m.target_component, hb.type,
@@ -93,6 +78,10 @@ def main():
         fail('FC is not reporting MAV_TYPE_GROUND_ROVER')
     info('MAVLink {}'.format('2' if m.WIRE_PROTOCOL_VERSION == '2.0' else '1'))
 
+    return True
+
+
+def check_firmware(m):
     print('\n[2] Firmware')
     m.mav.command_long_send(m.target_system, m.target_component,
                             MAV.MAV_CMD_REQUEST_MESSAGE, 0,
@@ -106,6 +95,9 @@ def main():
             (v >> 24) & 0xFF, (v >> 16) & 0xFF, (v >> 8) & 0xFF,
             bytes(ver.flight_custom_version).decode('ascii', 'ignore').rstrip('\x00')))
 
+
+def check_rates(m, seconds):
+    """Count messages for `seconds`. Returns the last heartbeat seen (or None)."""
     print('\n[3] Telemetry rates (same requests fc_bridge makes)')
     wanted = {'ATTITUDE': 20.0, 'RAW_IMU': 20.0, 'GPS_RAW_INT': 5.0, 'SYS_STATUS': 2.0}
     for name, hz in wanted.items():
@@ -117,7 +109,7 @@ def main():
     counts = Counter()
     bad = 0
     last_hb = None
-    end = time.time() + args.seconds
+    end = time.time() + seconds
     next_hb = 0.0
     while time.time() < end:
         if time.time() >= next_hb:
@@ -139,23 +131,25 @@ def main():
         elif t == 'STATUSTEXT':
             info('FC says: ' + msg.text)
     for name, hz in sorted(wanted.items()):
-        got = counts[name] / args.seconds
+        got = counts[name] / seconds
         line = '{:<12s} {:5.1f} Hz (asked {:.0f})'.format(name, got, hz)
         (ok if got >= 0.7 * hz else fail)(line)
-    hb_hz = counts['HEARTBEAT'] / args.seconds
+    hb_hz = counts['HEARTBEAT'] / seconds
     (ok if hb_hz >= 0.7 else fail)('HEARTBEAT    {:5.1f} Hz'.format(hb_hz))
     (ok if bad == 0 else fail)('{} corrupt/unparsed packets'.format(bad))
     others = ', '.join('{} {}'.format(k, v) for k, v in counts.most_common()
                        if k not in wanted and k != 'HEARTBEAT')
     info('also seen: ' + (others or '-'))
+    return last_hb
 
+
+def show_sensors(m, last_hb):
     print('\n[4] Sensor snapshot')
     att = m.messages.get('ATTITUDE')
     imu = m.messages.get('RAW_IMU')
     gps = m.messages.get('GPS_RAW_INT')
     sys_s = m.messages.get('SYS_STATUS')
     if att:
-        import math
         info('attitude roll {:+.1f} pitch {:+.1f} yaw {:.1f} deg'.format(
             math.degrees(att.roll), math.degrees(att.pitch), math.degrees(att.yaw) % 360))
     if imu:
@@ -173,6 +167,9 @@ def main():
             ROVER_MODES.get(last_hb.custom_mode, last_hb.custom_mode),
             bool(last_hb.base_mode & MAV.MAV_MODE_FLAG_SAFETY_ARMED)))
 
+
+def check_params(m):
+    """Download all params and compare KEY_PARAMS. Returns {name: value}."""
     print('\n[5] Parameters (round trip FC <-> computer)')
     t0 = time.time()
     m.mav.param_request_read_send(m.target_system, m.target_component, b'SERVO1_FUNCTION', -1)
@@ -203,6 +200,10 @@ def main():
     modes = [int(params.get('MODE%d' % i, -1)) for i in range(1, 7)]
     if 15 not in modes:
         fail('GUIDED (15) is not on the mode switch: the Jetson can never drive')
+    return params
+
+
+def check_indoor(params):
     print('\n[6] Indoor (no GPS) readiness - SLAM pose as external navigation')
     indoor = [('GPS1_TYPE', 0), ('VISO_TYPE', 1), ('EK3_SRC1_POSXY', 6), ('EK3_SRC1_VELXY', 6),
               ('EK3_SRC1_POSZ', 1), ('EK3_SRC1_YAW', 6), ('COMPASS_USE', 0)]
@@ -215,6 +216,33 @@ def main():
         for n, have, want in todo:
             info('  {:<16s} {:g} -> {:g}'.format(n, have, want))
         info('  (see README "Indoor driving (no GPS)"; GUIDED is refused indoors until then)')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--conn', default=default_conn(),
+                    help='pymavlink connection string (default: %(default)s)')
+    ap.add_argument('--baud', type=int, default=115200)
+    ap.add_argument('--seconds', type=float, default=5.0, help='rate measurement window')
+    ap.add_argument('--save-params', metavar='FILE', help='write all FC params to FILE')
+    args = ap.parse_args()
+
+    print('Connecting to {} ...'.format(args.conn))
+    try:
+        m = mavutil.mavlink_connection(args.conn, baud=args.baud, source_system=255,
+                                       source_component=MAV.MAV_COMP_ID_ONBOARD_COMPUTER + 1)
+    except Exception as exc:
+        fail("can't open {}: {}".format(args.conn, exc))
+        return 1
+
+    if not check_heartbeat(m):
+        return 1
+    check_firmware(m)
+    last_hb = check_rates(m, args.seconds)
+    show_sensors(m, last_hb)
+    params = check_params(m)
+    check_indoor(params)
 
     if args.save_params:
         write_parm(args.save_params, params)

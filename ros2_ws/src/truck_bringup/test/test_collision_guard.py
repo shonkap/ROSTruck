@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from truck_bringup.collision_guard import obstacle_points
+from truck_bringup.stereo_pair import obstacle_points
 from truck_common.guards import corridor_distances
 
 

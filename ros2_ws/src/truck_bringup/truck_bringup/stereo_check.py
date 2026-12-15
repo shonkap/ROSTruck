@@ -20,50 +20,10 @@ import numpy as np
 from rclpy.node import Node
 
 from truck_bringup.camera_info_yaml import baseline_m
-from truck_bringup.stereo_pair import StereoPair
+from truck_bringup.stereo_pair import (StereoPair, disparity_sgbm, rectify_maps, row_error_board,
+                                       row_error_features)
 from truck_common.images import image_to_bgr
 from truck_common.ros import run_node
-
-
-def rectify_maps(info):
-    K = np.array(info.k, dtype=np.float64).reshape(3, 3)
-    D = np.array(info.d, dtype=np.float64)
-    R = np.array(info.r, dtype=np.float64).reshape(3, 3)
-    P = np.array(info.p, dtype=np.float64).reshape(3, 4)
-    if not R.any():
-        R = np.eye(3)
-    return cv2.initUndistortRectifyMap(K, D, R, P[:, :3], (info.width, info.height), cv2.CV_32FC1)
-
-
-def row_error_features(left_gray, right_gray):
-    """Median/mean |dy| of ORB matches that look like true stereo matches."""
-    orb = cv2.ORB_create(1500)
-    kl, dl = orb.detectAndCompute(left_gray, None)
-    kr, dr = orb.detectAndCompute(right_gray, None)
-    if dl is None or dr is None:
-        return None
-    matches = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(dl, dr)
-    dys = []
-    for m in matches:
-        (xl, yl), (xr, yr) = kl[m.queryIdx].pt, kr[m.trainIdx].pt
-        # true stereo matches: right point is left of the left point, and close in row
-        if 0.5 < xl - xr < 200 and abs(yl - yr) < 8 and m.distance < 40:
-            dys.append(abs(yl - yr))
-    if len(dys) < 20:
-        return None
-    return float(np.mean(dys)), float(np.median(dys)), len(dys)
-
-
-def row_error_board(left_gray, right_gray, board):
-    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE
-    okl, cl = cv2.findChessboardCorners(left_gray, board, flags=flags)
-    okr, cr = cv2.findChessboardCorners(right_gray, board, flags=flags)
-    if not (okl and okr):
-        return None
-    crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.01)
-    cl = cv2.cornerSubPix(left_gray, cl, (5, 5), (-1, -1), crit).reshape(-1, 2)
-    cr = cv2.cornerSubPix(right_gray, cr, (5, 5), (-1, -1), crit).reshape(-1, 2)
-    return cl, cr
 
 
 class StereoCheck(Node):
@@ -88,9 +48,9 @@ class StereoCheck(Node):
 
     def _on_pair(self, lmsg, rmsg, linfo, rinfo):
         if not self.done:
-            self._process(image_to_bgr(lmsg), image_to_bgr(rmsg), linfo, rinfo)
+            self._measure_pair(image_to_bgr(lmsg), image_to_bgr(rmsg), linfo, rinfo)
 
-    def _process(self, left, right, il, ir):
+    def _measure_pair(self, left, right, il, ir):
         if not any(il.k):
             self.get_logger().error('camera_info has no calibration (K = 0). Calibrate first.')
             self.done = True
@@ -118,9 +78,7 @@ class StereoCheck(Node):
                         span = np.linalg.norm(cl[0] - cl[self._board[0] - 1])
                         z_size = fx * self._square * (self._board[0] - 1) / max(span, 1e-6)
                         self._board_dist.append((z_stereo, z_size))
-        sgbm = cv2.StereoSGBM_create(0, 128, 7, uniquenessRatio=10, speckleWindowSize=50,
-                                     speckleRange=2)
-        disp = sgbm.compute(gl, gr).astype(np.float32) / 16.0
+        disp = disparity_sgbm(gl, gr)
         self._cover.append(float(np.count_nonzero(disp > 0.5)) / disp.size)
 
         if self._preview and len(self._cover) == 1:

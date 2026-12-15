@@ -25,7 +25,7 @@ e.g. ELP / Arducam stereo modules): set mode:=side_by_side and left_source only.
 import os
 import threading
 import time
-from collections import deque
+from collections import deque, namedtuple
 
 import cv2
 import rclpy
@@ -36,6 +36,16 @@ from sensor_msgs.srv import SetCameraInfo
 
 from truck_bringup import camera_info_yaml
 from truck_common.ros import CAMERA, run_node, u8
+
+
+SIDES = ('left', 'right')
+
+# One captured image: when it was taken (time.time()) and its running number.
+Frame = namedtuple('Frame', 'image stamp seq')
+
+
+def optical_frame(side):
+    return '{}_camera_optical_frame'.format(side)
 
 
 def csi_pipeline(sensor_id, width, height, fps, flip=0):
@@ -103,7 +113,7 @@ class Grabber(threading.Thread):
         self.seq = 0
         self.running = True
         self.failures = 0
-        self.buf = deque(maxlen=4)   # (frame, stamp, seq)
+        self.buf = deque(maxlen=4)   # the last few Frames
 
     def run(self):
         while self.running:
@@ -120,11 +130,11 @@ class Grabber(threading.Thread):
             with self.lock:
                 self.frame, self.stamp = frame, t
                 self.seq += 1
-                self.buf.append((frame, t, self.seq))
+                self.buf.append(Frame(frame, t, self.seq))
 
     def latest(self):
         with self.lock:
-            return self.frame, self.stamp, self.seq
+            return Frame(self.frame, self.stamp, self.seq)
 
     def buffer(self):
         with self.lock:
@@ -158,50 +168,11 @@ class StereoCameraNode(Node):
         self._calib_path = {'left': os.path.expanduser(g('left_calibration')),
                             'right': os.path.expanduser(g('right_calibration'))}
 
-        self._info = {}
-        for side in ('left', 'right'):
-            info = CameraInfo()
-            info.header.frame_id = '{}_camera_optical_frame'.format(side)
-            info.width, info.height = self._w, self._h
-            path = self._calib_path[side]
-            if path and os.path.exists(path):
-                camera_info_yaml.fill_camera_info(info, camera_info_yaml.load(path))
-                self.get_logger().info('{} calibration: {}'.format(side, path))
-            else:
-                self.get_logger().warn(
-                    '{} camera is UNCALIBRATED ({}): fine for calibrating, not for SLAM. '
-                    'Run scripts/stereo_calibrate.py.'.format(side, path or 'no file set'))
-            self._info[side] = info
-
-        self._img_pub = {s: self.create_publisher(Image, 'stereo/{}/image_raw'.format(s),
-                                                  CAMERA)
-                         for s in ('left', 'right')}
-        self._info_pub = {s: self.create_publisher(CameraInfo, 'stereo/{}/camera_info'.format(s),
-                                                   CAMERA)
-                          for s in ('left', 'right')}
         self._jpeg_quality = int(g('jpeg_quality'))
-        self._cmp_pub = {}
-        if g('publish_compressed'):
-            self._cmp_pub = {s: self.create_publisher(
-                CompressedImage, 'stereo/{}/image_raw/compressed'.format(s), CAMERA)
-                for s in ('left', 'right')}
-        for side in ('left', 'right'):
-            self.create_service(SetCameraInfo, 'stereo/{}/set_camera_info'.format(side),
-                                lambda req, resp, s=side: self._set_camera_info(s, req, resp))
 
-        flip = g('flip')
-        if self._mode == 'side_by_side':
-            cap = open_capture(g('left_source'), self._w * 2, self._h, self._cap_fps, flip)
-            self._check_open(cap, g('left_source'))
-            self._grabbers = [Grabber('stereo', cap)]
-        else:
-            sources = [g('left_source'), g('right_source')]
-            if g('swap'):
-                sources.reverse()
-            caps = [open_capture(s, self._w, self._h, self._cap_fps, flip) for s in sources]
-            for cap, s in zip(caps, sources):
-                self._check_open(cap, s)
-            self._grabbers = [Grabber('left', caps[0]), Grabber('right', caps[1])]
+        self._info = {side: self._load_calibration(side) for side in SIDES}
+        self._create_topics(g('publish_compressed'))
+        self._grabbers = self._open_cameras(g('left_source'), g('right_source'), g('swap'), g('flip'))
         for gr in self._grabbers:
             gr.start()
 
@@ -213,68 +184,125 @@ class StereoCameraNode(Node):
         self.create_timer(1.0 / (self._fps if self._cap_fps > self._fps else 2.0 * self._fps), self._tick)
         self.create_timer(10.0, self._report)
 
+    # ------------------------------------------------------------- start-up
+    def _load_calibration(self, side):
+        """CameraInfo for one camera, from its calibration file if there is one."""
+        info = CameraInfo()
+        info.header.frame_id = optical_frame(side)
+        info.width, info.height = self._w, self._h
+        path = self._calib_path[side]
+        if path and os.path.exists(path):
+            camera_info_yaml.fill_camera_info(info, camera_info_yaml.load(path))
+            self.get_logger().info('{} calibration: {}'.format(side, path))
+        else:
+            self.get_logger().warn(
+                '{} camera is UNCALIBRATED ({}): fine for calibrating, not for SLAM. '
+                'Run scripts/stereo_calibrate.py.'.format(side, path or 'no file set'))
+        return info
+
+    def _create_topics(self, compressed):
+        self._img_pub, self._info_pub, self._cmp_pub = {}, {}, {}
+        for side in SIDES:
+            base = 'stereo/{}/'.format(side)
+            self._img_pub[side] = self.create_publisher(Image, base + 'image_raw', CAMERA)
+            self._info_pub[side] = self.create_publisher(CameraInfo, base + 'camera_info', CAMERA)
+            if compressed:
+                self._cmp_pub[side] = self.create_publisher(
+                    CompressedImage, base + 'image_raw/compressed', CAMERA)
+            self.create_service(SetCameraInfo, base + 'set_camera_info',
+                                lambda req, resp, s=side: self._set_camera_info(s, req, resp))
+
+    def _open_cameras(self, left_source, right_source, swap, flip):
+        """One Grabber per device: two cameras, or one side-by-side camera."""
+        if self._mode == 'side_by_side':
+            cap = open_capture(left_source, self._w * 2, self._h, self._cap_fps, flip)
+            self._check_open(cap, left_source)
+            return [Grabber('stereo', cap)]
+        sources = [left_source, right_source]
+        if swap:
+            sources.reverse()
+        caps = [open_capture(s, self._w, self._h, self._cap_fps, flip) for s in sources]
+        for cap, s in zip(caps, sources):
+            self._check_open(cap, s)
+        return [Grabber('left', caps[0]), Grabber('right', caps[1])]
+
     def _check_open(self, cap, source):
         if not cap.isOpened():
             raise RuntimeError("can't open camera '{}' (try: v4l2-ctl --list-devices)".format(source))
 
+    # -------------------------------------------------------------- running
+    def _tick(self):
+        """Timer: publish the next stereo pair, if there is a new one."""
+        pair = self._next_dual_pair() if len(self._grabbers) == 2 else self._next_side_by_side_pair()
+        if pair is None:
+            return
+        left, right, t, self._last_seq = pair
+        # Use the capture time, not "now", so SLAM sees when the photons arrived.
+        stamp = rclpy.time.Time(seconds=t).to_msg()
+        self._publish_side('left', left, stamp)
+        self._publish_side('right', right, stamp)
+        self._stats['pairs'] += 1
+
+    def _next_dual_pair(self):
+        """Two cameras: (left image, right image, time, seqs) of the closest-in-time
+        unpublished frames, or None."""
+        lefts, rights = self._grabbers[0].buffer(), self._grabbers[1].buffer()
+        if not lefts or not rights:
+            return None
+        found = best_pair([(f.stamp, f.seq) for f in lefts], [(f.stamp, f.seq) for f in rights],
+                          self._last_seq[0], self._last_seq[1], self._max_skew)
+        if found is None:
+            self._count_miss(lefts, rights)
+            return None
+        i, j, skew = found
+        left, right = lefts[i], rights[j]
+        self._stats['max_skew'] = max(self._stats['max_skew'], skew)
+        return to_bgr(left.image), to_bgr(right.image), (left.stamp + right.stamp) / 2.0, [left.seq, right.seq]
+
+    def _count_miss(self, lefts, rights):
+        """Both cameras moved on and nothing matched: count it once."""
+        newest = (lefts[-1].seq, rights[-1].seq)
+        if newest != self._last_miss and lefts[0].seq > self._last_seq[0] and rights[0].seq > self._last_seq[1]:
+            self._stats['skew_drop'] += 1
+            self._last_miss = newest
+
+    def _next_side_by_side_pair(self):
+        """One stereo device: the newest frame cut in half, same return as above."""
+        frame = self._grabbers[0].latest()
+        if frame.image is None or frame.seq == self._last_seq[0]:
+            return None
+        both = to_bgr(frame.image)
+        half = both.shape[1] // 2
+        return both[:, :half], both[:, half:], frame.stamp, [frame.seq]
+
+    def _publish_side(self, side, image, stamp):
+        """Publish one camera's image, its JPEG copy (if enabled) and its camera_info."""
+        self._img_pub[side].publish(self._to_msg(image, stamp, side))
+        if self._cmp_pub:
+            ok, jpg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, self._jpeg_quality])
+            if ok:
+                cm = CompressedImage()
+                cm.header.stamp = stamp
+                cm.header.frame_id = optical_frame(side)
+                cm.format = 'jpeg'
+                cm.data = u8(jpg.tobytes())
+                self._cmp_pub[side].publish(cm)
+        info = self._info[side]
+        info.header.stamp = stamp
+        self._info_pub[side].publish(info)
+
     def _to_msg(self, frame, stamp, side):
         img = Image()
         img.header.stamp = stamp
-        img.header.frame_id = '{}_camera_optical_frame'.format(side)
+        img.header.frame_id = optical_frame(side)
         img.height, img.width = frame.shape[0], frame.shape[1]
         img.encoding = 'bgr8'
         img.step = img.width * 3
         img.data = u8(frame.tobytes())
         return img
 
-    def _tick(self):
-        if len(self._grabbers) == 2:
-            lb, rb = self._grabbers[0].buffer(), self._grabbers[1].buffer()
-            if not lb or not rb:
-                return
-            found = best_pair([(f[1], f[2]) for f in lb], [(f[1], f[2]) for f in rb],
-                              self._last_seq[0], self._last_seq[1], self._max_skew)
-            if found is None:
-                # Both cameras moved on and nothing matched: count it once.
-                newest = (lb[-1][2], rb[-1][2])
-                if newest != self._last_miss and lb[0][2] > self._last_seq[0] and rb[0][2] > self._last_seq[1]:
-                    self._stats['skew_drop'] += 1
-                    self._last_miss = newest
-                return
-            i, j, skew = found
-            self._stats['max_skew'] = max(self._stats['max_skew'], skew)
-            left, right = to_bgr(lb[i][0]), to_bgr(rb[j][0])
-            t = (lb[i][1] + rb[j][1]) / 2.0
-            seqs = [lb[i][2], rb[j][2]]
-        else:
-            frames = [gr.latest() for gr in self._grabbers]
-            if frames[0][0] is None or frames[0][2] == self._last_seq[0]:
-                return
-            seqs = [frames[0][2]]
-            sbs = to_bgr(frames[0][0])
-            half = sbs.shape[1] // 2
-            left, right = sbs[:, :half], sbs[:, half:]
-            t = frames[0][1]
-        self._last_seq = seqs
-        # Use the capture time, not "now", so SLAM sees when the photons arrived.
-        stamp = rclpy.time.Time(seconds=t).to_msg()
-        for side, frame in (('left', left), ('right', right)):
-            self._img_pub[side].publish(self._to_msg(frame, stamp, side))
-            if self._cmp_pub:
-                ok, jpg = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, self._jpeg_quality])
-                if ok:
-                    cm = CompressedImage()
-                    cm.header.stamp = stamp
-                    cm.header.frame_id = '{}_camera_optical_frame'.format(side)
-                    cm.format = 'jpeg'
-                    cm.data = u8(jpg.tobytes())
-                    self._cmp_pub[side].publish(cm)
-            info = self._info[side]
-            info.header.stamp = stamp
-            self._info_pub[side].publish(info)
-        self._stats['pairs'] += 1
-
     def _report(self):
+        """Every 10 s: log the rate, the skew and dropped frames."""
         s = self._stats
         fails = sum(gr.failures for gr in self._grabbers)
         self.get_logger().info(
@@ -283,6 +311,7 @@ class StereoCameraNode(Node):
         self._stats = {'pairs': 0, 'skew_drop': 0, 'max_skew': 0.0}
 
     def _set_camera_info(self, side, req, resp):
+        """Service behind the calibrator's COMMIT button: save and use a calibration."""
         ci = req.camera_info
         path = self._calib_path[side] or os.path.expanduser(
             '~/.ros/camera_info/{}.yaml'.format(side))

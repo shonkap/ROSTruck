@@ -248,7 +248,7 @@ FC settings - **applied on 2026-11-07** with `scripts/fc_set_params.py --profile
 
 - `ARMING_REQUIRE 1` (was 0 = always armed): arm deliberately - throttle at
   zero and steering stick held right (`ARMING_RUDDER 2`), or from a GCS.
-- Mode switch on channel 8: low = MANUAL (`MODE1/2`), middle = HOLD
+- Mode switch on channel 4 (the transmitter's 3-way switch): low = MANUAL (`MODE1/2`), middle = HOLD
   (`MODE3/4`), high = GUIDED (`MODE5/6`) - the Jetson only drives in GUIDED.
 - Still worth considering: `FS_GCS_ENABLE` (no failsafe if the Jetson dies;
   GUIDED just times out and stops after ~3 s).
@@ -560,8 +560,9 @@ map_name:=... localization:=true`).
 `low_voltage` for 10 s while a task runs → return to the place called `home`
 (or the map origin) at priority 9; below `critical_voltage` → stop everything;
 FC link lost 3 s during a task → stop everything. Voltages default to 0 = off -
-set them for your pack, e.g. 2S LiPo: `low_voltage:=7.0 critical_voltage:=6.6`
-on `tasks.launch.py`.
+set them for your pack on `tasks.launch.py`. This truck has a **3S LiPo**: it uses
+`shutdown_voltage:=11.2` (~20 %, in `docker/truck.env`), so a `low_voltage` that sends
+it home must be higher than that.
 
 ## Changing FC parameters
 

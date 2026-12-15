@@ -205,25 +205,30 @@ def recover_from_tarball():
 
 # --------------------------------------------------------------------- run
 
-def cmd_run(args):
+def preflight():
+    """Is everything the calibrator needs installed? False = no (says what's missing)."""
     header(0, 'pre-flight')
     if not have('ros2'):
         say('ros2 not found: source ROS first (/opt/ros/humble/setup.bash or '
             '/opt/ros/humble/install/setup.bash on the Jetson) and the workspace.')
-        return 1
+        return False
     ok = subprocess.call(['ros2', 'pkg', 'prefix', 'camera_calibration'],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
     if not ok:
         say('camera_calibration is missing: sudo apt install ros-humble-camera-calibration '
             '(it is part of image_pipeline).')
-        return 1
+        return False
     if not os.environ.get('DISPLAY'):
         say('No DISPLAY: the calibrator needs a screen. Either run this on a machine with a '
             'monitor, or run the cameras on the Jetson and this with --remote on your PC.')
-        return 1
+        return False
     os.makedirs(CALIB_DIR, exist_ok=True)
     say('Calibration files will be written to ' + CALIB_DIR)
+    return True
 
+
+def ask_about_rig(args):
+    """Fill in the camera / checkerboard settings not given on the command line."""
     header(1, 'your rig')
     args.mode = args.mode or ask('Mode: dual (two cameras) or side_by_side (one stereo device)', 'dual')
     if not args.remote:
@@ -242,48 +247,53 @@ Mounting checklist (before calibrating - any change later invalidates it):
         args.width, args.height, args.fps))
     pause()
 
-    cam = None
-    try:
-        if not args.remote:
-            header(2, 'start the cameras')
-            for f in (LEFT_YAML, RIGHT_YAML):   # calibrate from scratch
-                if os.path.exists(f):
-                    shutil.move(f, f + '.bak')
-                    say('old {} -> .bak'.format(os.path.basename(f)))
-            cam = start_camera_node(args, calibrated=False)
-            time.sleep(4.0)
-            if cam.poll() is not None:
-                say('Camera node exited - check the sources with: {} cameras'.format(sys.argv[0]))
-                return 1
-        else:
-            header(2, 'remote cameras')
-            say('On the Jetson:  ros2 launch truck_bringup cameras.launch.py publish_compressed:=true')
-            say('Here we decompress them locally (WiFi can\'t carry two raw streams):')
-            for s in ('left', 'right'):
-                subprocess.Popen(['ros2', 'run', 'image_transport', 'republish', 'compressed', 'raw',
-                                  '--ros-args', '-r', 'in/compressed:=/stereo/{}/image_raw/compressed'.format(s),
-                                  '-r', 'out:=/stereo/{}/image_raw'.format(s)], preexec_fn=os.setsid)
-            pause('Start the Jetson side, then press Enter')
 
-        lh, rh, _, _ = topic_rates_and_brightness(3.0)
-        say('  left  {:.1f} Hz,  right {:.1f} Hz'.format(lh, rh))
-        if lh < 2 or rh < 2:
-            say('Not receiving both cameras. Check `ros2 topic list` and the camera node log.')
-            return 1
+def set_aside_old_calibration():
+    """Calibrate from scratch: rename existing files to .bak."""
+    for f in (LEFT_YAML, RIGHT_YAML):
+        if os.path.exists(f):
+            shutil.move(f, f + '.bak')
+            say('old {} -> .bak'.format(os.path.basename(f)))
 
-        header(3, 'left/right check')
-        say('COVER THE LEFT LENS with your hand (left = left side when standing BEHIND the truck).')
-        pause('Covering it? Press Enter, keep it covered for 3 s')
-        _, _, lb, rb = topic_rates_and_brightness(3.0)
-        say('  brightness: left {:.0f}, right {:.0f}'.format(lb, rb))
-        if lb > rb:
-            say('!! The RIGHT image went dark: your cameras are SWAPPED.')
-            say('   Re-run with --left/--right exchanged (or swap:=true in cameras.launch.py).')
-            return 1
-        say('  OK, left is left.')
 
-        header(4, 'calibrate')
-        say('''A window opens with both images. Hold the board ~0.5-2 m from the cameras,
+def receive_remote_cameras():
+    """--remote: the cameras run on the Jetson, decompress their images here."""
+    say('On the Jetson:  ros2 launch truck_bringup cameras.launch.py publish_compressed:=true')
+    say('Here we decompress them locally (WiFi can\'t carry two raw streams):')
+    for s in ('left', 'right'):
+        subprocess.Popen(['ros2', 'run', 'image_transport', 'republish', 'compressed', 'raw',
+                          '--ros-args', '-r', 'in/compressed:=/stereo/{}/image_raw/compressed'.format(s),
+                          '-r', 'out:=/stereo/{}/image_raw'.format(s)], preexec_fn=os.setsid)
+    pause('Start the Jetson side, then press Enter')
+
+
+def both_cameras_running():
+    lh, rh, _, _ = topic_rates_and_brightness(3.0)
+    say('  left  {:.1f} Hz,  right {:.1f} Hz'.format(lh, rh))
+    if lh < 2 or rh < 2:
+        say('Not receiving both cameras. Check `ros2 topic list` and the camera node log.')
+        return False
+    return True
+
+
+def left_is_left():
+    """Cover-the-lens test for swapped cameras."""
+    header(3, 'left/right check')
+    say('COVER THE LEFT LENS with your hand (left = left side when standing BEHIND the truck).')
+    pause('Covering it? Press Enter, keep it covered for 3 s')
+    _, _, lb, rb = topic_rates_and_brightness(3.0)
+    say('  brightness: left {:.0f}, right {:.0f}'.format(lb, rb))
+    if lb > rb:
+        say('!! The RIGHT image went dark: your cameras are SWAPPED.')
+        say('   Re-run with --left/--right exchanged (or swap:=true in cameras.launch.py).')
+        return False
+    say('  OK, left is left.')
+    return True
+
+
+def run_calibrator(args):
+    header(4, 'calibrate')
+    say('''A window opens with both images. Hold the board ~0.5-2 m from the cameras,
 fully visible in BOTH images, and move SLOWLY (motion blur ruins samples):
   * left/right and up/down across the whole image, including the corners -> X, Y bars
   * near and far                                                       -> Size bar
@@ -293,21 +303,64 @@ When all bars are green and CALIBRATE lights up (aim for 40+ samples), click
 CALIBRATE (takes up to a minute). Check the console: "epi" error should be
 < 0.5 px (good) - redo if it's > 1. Then click SAVE, then COMMIT, then close
 the window.''')
-        pause('Press Enter to open the calibrator')
-        cols_rows = args.board
-        run(['ros2', 'run', 'camera_calibration', 'cameracalibrator',
-             '--size', cols_rows, '--square', str(args.square),
-             '--no-service-check', '--ros-args',
-             '-r', 'left:=/stereo/left/image_raw', '-r', 'right:=/stereo/right/image_raw',
-             '-r', 'left_camera:=/stereo/left', '-r', 'right_camera:=/stereo/right'])
+    pause('Press Enter to open the calibrator')
+    run(['ros2', 'run', 'camera_calibration', 'cameracalibrator',
+         '--size', args.board, '--square', str(args.square),
+         '--no-service-check', '--ros-args',
+         '-r', 'left:=/stereo/left/image_raw', '-r', 'right:=/stereo/right/image_raw',
+         '-r', 'left_camera:=/stereo/left', '-r', 'right_camera:=/stereo/right'])
 
-        header(5, 'save')
-        if not (os.path.exists(LEFT_YAML) and os.path.exists(RIGHT_YAML)):
-            if not recover_from_tarball():
-                say('No calibration found (did you press CALIBRATE + SAVE/COMMIT?). Nothing written.')
+
+def calibration_saved():
+    header(5, 'save')
+    if not (os.path.exists(LEFT_YAML) and os.path.exists(RIGHT_YAML)):
+        if not recover_from_tarball():
+            say('No calibration found (did you press CALIBRATE + SAVE/COMMIT?). Nothing written.')
+            return False
+    say('  ' + LEFT_YAML)
+    say('  ' + RIGHT_YAML)
+    return True
+
+
+def verify_calibration(args):
+    say('Point the truck at a textured scene (and/or hold the board in view)...')
+    run(['ros2', 'run', 'truck_bringup', 'stereo_check', '--ros-args',
+         '-p', 'board:=' + args.board, '-p', 'square:={}'.format(args.square),
+         '-p', 'expected_baseline:={}'.format(args.baseline),
+         '-p', 'preview:=' + os.path.join(CALIB_DIR, 'check_preview.png')])
+    say('''
+Next:
+  * open {}/check_preview.png - the green lines must cross the same features
+    in both rectified images
+  * baseline should be within ~2% of what you measured
+  * run SLAM:  ros2 launch truck_bringup truck.launch.py slam:=true'''.format(CALIB_DIR))
+
+
+def cmd_run(args):
+    """The whole wizard. Each step says itself what went wrong."""
+    if not preflight():
+        return 1
+    ask_about_rig(args)
+
+    cam = None
+    try:
+        if args.remote:
+            header(2, 'remote cameras')
+            receive_remote_cameras()
+        else:
+            header(2, 'start the cameras')
+            set_aside_old_calibration()
+            cam = start_camera_node(args, calibrated=False)
+            time.sleep(4.0)
+            if cam.poll() is not None:
+                say('Camera node exited - check the sources with: {} cameras'.format(sys.argv[0]))
                 return 1
-        say('  ' + LEFT_YAML)
-        say('  ' + RIGHT_YAML)
+
+        if not both_cameras_running() or not left_is_left():
+            return 1
+        run_calibrator(args)
+        if not calibration_saved():
+            return 1
         if args.remote:
             say('Remote mode: copy these two files to the same path on the Jetson '
                 '(or commit them to git and pull there).')
@@ -317,17 +370,7 @@ the window.''')
         stop(cam)
         cam = start_camera_node(args, calibrated=True)
         time.sleep(4.0)
-        say('Point the truck at a textured scene (and/or hold the board in view)...')
-        run(['ros2', 'run', 'truck_bringup', 'stereo_check', '--ros-args',
-             '-p', 'board:=' + args.board, '-p', 'square:={}'.format(args.square),
-             '-p', 'expected_baseline:={}'.format(args.baseline),
-             '-p', 'preview:=' + os.path.join(CALIB_DIR, 'check_preview.png')])
-        say('''
-Next:
-  * open {}/check_preview.png - the green lines must cross the same features
-    in both rectified images
-  * baseline should be within ~2% of what you measured
-  * run SLAM:  ros2 launch truck_bringup truck.launch.py slam:=true'''.format(CALIB_DIR))
+        verify_calibration(args)
         return 0
     finally:
         stop(cam)
